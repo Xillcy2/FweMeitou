@@ -25,8 +25,11 @@ The Commonwealth:
 Power armour:
 - Your power armour needs a pilot. An empty suit stands open and does not move or fight (enemies may still
   attack it). Select a character, right-click the suit and choose "Enter power armour": the pilot walks to the
-  suit's back, the suit opens and closes on them (8 seconds). "Call <name> in" calls the suit's own pilot.
-  Right-click a driven suit to get out ("Exit power armour", 4 seconds) or to switch its headlamp.
+  suit's back and climbs in as the suit opens and closes on them (8 seconds, the original's own clips).
+  "Call <name> in" calls the suit's own pilot. Right-click a driven suit to get out ("Exit power armour",
+  4 seconds: the pilot climbs out of its back) or to switch its headlamp. Pilots of the Fallout races (Nora,
+  the vault dwellers, Piper, Cait, Danse) are seen climbing; anyone else, or a suit aboard the Vertibird,
+  gets in out of sight.
 - A driven suit fights with the better of its own and its pilot's skills, skill by skill (melee attack and
   defence, dodge, dexterity, the weapon skills, perception): a good pilot makes a good suit, a poor one does
   not make it worse. Its strength and toughness stay the suit's own. Everything the suit learns goes to the
@@ -129,8 +132,7 @@ GOOD TO KNOW
   says so in the log and in F10. The sounds are read from the original's VBFlight.pcm; if that file ever
   changes size (an update of the original), the sounds switch themselves off rather than play the wrong parts.
 - What it does not do (Meitou cannot yet), unlike the original:
-  - the pilot climbing into the open suit (the suit opens and closes, the pilot steps in out of sight), and
-    the pilot's name tag, which shows at the suit's feet;
+  - the pilot's name tag, which shows at the suit's feet;
   - the Fallout dodges and the rifle-butt strike (Meitou does not let a mod change which clip a technique
     plays);
   - the laser guns' own shot sound (it is inside the original's plugin, not a file the port can read): they

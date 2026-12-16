@@ -120,8 +120,10 @@ internal sealed class FilterView(Dictionary<CharacterId, Role> roles, Dictionary
 /// <para>Getting in (a right-click row on an empty suit, or <c>fwe enter</c>): the pilot walks behind the suit, the suit plays its own enter clip
 /// (<c>t45_runtime_enter_left</c>, 8.4 s) while the pilot steps into it, and the pilot is then held inside (<c>CharacterCold.ModHold</c>
 /// <see cref="Sink"/> under the suit's place every tick, where it is neither seen nor in the suit's way). Getting out plays the suit's exit clip (4 s) and puts the
-/// pilot down behind it. The original also draws the pilot moving inside the open frame with its own clips (<c>t45_runtime_driver_enter</c> on
-/// a 30-bone pilot skeleton); Meitou has no way to draw one character in another's pose, so the port does not (an engine request).</para>
+/// pilot down behind it. A pilot of the Fallout races (whose animation file, the original's "Nora locomotion", holds the original's own
+/// <c>t45_runtime_driver_enter</c> and <c>_exit</c>) is seen climbing in and out: held at the suit's own place and facing while it plays the
+/// pilot's clip in step with the suit's (the clip carries the pilot from behind the suit into it, and back out), the suit held where it stands
+/// meanwhile (else Meitou's body separation pushes it off the pilot). Pilots of other races step in out of sight as before.</para>
 /// <para>While a pilot is in it (the original's rules, read from its DLL's strings and the fusion core's own description): the suit fights with
 /// the better of its own and the pilot's combat skills (stat modifiers: the pilot's trained level where it is higher than the suit's), the experience the suit earns in those skills
 /// goes to the pilot and the suit's own stats stay fixed ("fixed base stats", the XP hooks), a power armour's blows cannot be blocked
@@ -141,6 +143,23 @@ internal sealed class Piloting(FweMeitouSystem owner)
     internal const string EmptyClip = "FweMeitou PA empty", EnterClip = "FweMeitou PA enter", ExitClip = "FweMeitou PA exit";
 
     /// <summary>
+    /// The pilot's own clips (the original's, in the Fallout races' animation file): climbing in (8.4 s, as long as the suit's enter clip) and
+    /// out (3.5 s).
+    /// </summary>
+    internal const string PilotEnterClip = "FweMeitou PA pilot enter", PilotExitClip = "FweMeitou PA pilot exit";
+
+    /// <summary>
+    /// The original's animation file whose skeletons hold the pilot's clips ("Nora locomotion": VanillaNoraLocomotion and
+    /// VanillaVaultMaleMotion); a race that lists it can climb in.
+    /// </summary>
+    internal const string PilotAnimationFile = "5200102-Kenshi_Nora.mod";
+
+    /// <summary>
+    /// The races whose pilots are seen climbing in and out (found in the data phase; empty without it: everyone steps in out of sight).
+    /// </summary>
+    internal static IReadOnlySet<string> ClimbRaces = new HashSet<string>();
+
+    /// <summary>
     /// The suits' clips in their race's animation file (pa_t45_actions.skeleton, 5100038), with their lengths there.
     /// </summary>
     static readonly (string Record, string Id, string Anim, bool Loop)[] Clips =
@@ -148,6 +167,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
         (EmptyClip, "3855611-FweMeitou.mod", "t45_runtime_empty", true),
         (EnterClip, "3855612-FweMeitou.mod", "t45_runtime_enter_left", false),
         (ExitClip, "3855613-FweMeitou.mod", "t45_runtime_exit", false),
+        (PilotEnterClip, "3855616-FweMeitou.mod", "t45_runtime_driver_enter", false),
+        (PilotExitClip, "3855617-FweMeitou.mod", "t45_runtime_driver_exit", false),
     ];
 
     const int TicksPerSecond = 30;
@@ -155,12 +176,17 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// <summary>
     /// The enter clip's length (8.4 s) and how long of it the pilot stands behind the suit, seen, before going in.
     /// </summary>
-    const int EnterTicks = 252, EnterOutsideTicks = 45;
+    internal const int EnterTicks = 252, EnterOutsideTicks = 45;
 
     /// <summary>
     /// The exit clip's length (4 s) and when in it the pilot is put down behind the suit.
     /// </summary>
     const int ExitTicks = 120, ExitReleaseTicks = 75;
+
+    /// <summary>
+    /// The pilot's climb out (3.5 s): a pilot who climbs is put down behind the suit at its end.
+    /// </summary>
+    internal const int PilotExitTicks = 105;
 
     /// <summary>
     /// A pilot who has not reached the suit after a game minute gives up.
@@ -175,7 +201,14 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// <summary>
     /// World units (10 = 1 m): where behind the suit the pilot stands, and how near it counts as there.
     /// </summary>
-    const float Behind = 12, Reach = 12;
+    internal const float Behind = 12, Reach = 12;
+
+    /// <summary>
+    /// A pilot who climbs (<see cref="ClimbRaces"/>) walks to where the pilot's own clip starts, 10.8 units behind the suit's place, and starts
+    /// once within <see cref="ClimbReach"/> of it (or once it stops within <see cref="Reach"/>: someone stands on that spot), so the climb begins
+    /// where the pilot stands.
+    /// </summary>
+    internal const float ClimbBehind = 10.8f, ClimbReach = 3;
 
     /// <summary>
     /// How far below its suit a pilot inside is held. Two bodies on one spot push each other apart (the movement system's separation), and a
@@ -295,6 +328,28 @@ internal sealed class Piloting(FweMeitouSystem owner)
         internal SuitPhase Phase;
         internal long Since;
         internal Vector3 BehindAt;
+
+        /// <summary>
+        /// Getting in or out now: the pilot is seen climbing (<see cref="ClimbRaces"/>, not aboard the Vertibird), the suit held by the port
+        /// meanwhile, and where both stand and face. Not saved (a pilot getting in or out is saved as inside).
+        /// </summary>
+        internal bool Climbs, SuitHeld;
+        internal Vector3 HoldAt;
+        internal float HoldYaw;
+
+        /// <summary>
+        /// Where the pilot walking to the suit stood at the last upkeep (a climber that stopped short starts there). Not saved.
+        /// </summary>
+        internal Vector3 ApproachLast;
+
+        /// <summary>
+        /// The climbing pilot's clip: its index in the animation library once known (-1 before), the tick it was set, the pilot's facing then,
+        /// whether it has been drawn whole; and whether the climb out has faded out (the pilot is let go). Not saved.
+        /// </summary>
+        internal int ClipIndex = -1;
+        internal long ClipFrom;
+        internal float ClimbYaw;
+        internal bool ClipFull, ClimbedOut;
         internal bool Lamp;
         internal bool PilotOut;
         internal CharacterId SuitId = CharacterId.None, PilotId = CharacterId.None;
@@ -328,7 +383,11 @@ internal sealed class Piloting(FweMeitouSystem owner)
             r.Ints["stealth mode"] = 2;
         }
 
-        DataNote = $"{Clips.Length} suit clips ({string.Join(", ", Clips.Select(x => x.Anim))})";
+        // The races that list the animation file holding the pilot's own clips.
+        ClimbRaces = c.Data.OfType(FcsRecordType.Race)
+            .Where(r => r.GetReferences("animation files").Any(x => x.TargetStringId == PilotAnimationFile))
+            .Select(r => r.StringId).ToHashSet();
+        DataNote = $"{Clips.Length} clips ({string.Join(", ", Clips.Select(x => x.Anim))}); {ClimbRaces.Count} races climb in";
     }
 
     /// <summary>
@@ -498,19 +557,197 @@ internal sealed class Piloting(FweMeitouSystem owner)
         var table = world.Characters;
         foreach (var s in _suits.Values)
         {
+            HoldSuit(world, s, s.Climbs && (s.Phase == SuitPhase.Entering || s.Phase == SuitPhase.Exiting && !s.PilotOut));
             if (s.Phase is not (SuitPhase.Entering or SuitPhase.Inside or SuitPhase.Exiting) || s.PilotOut) continue;
             if (!table.TryResolveNext(s.PilotId, out int p) || !table.TryResolveNext(s.SuitId, out int q) || table.Cold(p) is not { } pilot) continue;
 
             pilot.ModHold ??= new CharacterHold(Carrier);
             ref var at = ref table.Next[p];
             var suit = table.Next[q];
-            bool outside = s.Phase == SuitPhase.Entering && world.Tick - s.Since < EnterOutsideTicks;
+
+            // Climbing in or out: at the suit's own place and facing, playing the pilot's clip from the tick the suit's starts.
+            if (s.Climbs && s.Phase is SuitPhase.Entering or SuitPhase.Exiting)
+            {
+                var (where, yaw, hidden) = Climb(world, s, pilot, at.Yaw);
+                Place(pilot, ref at, where, yaw, hidden);
+                if (s.Phase == SuitPhase.Exiting && s.ClimbedOut) PutOut(world, s, where);
+                continue;
+            }
+
+            long into = world.Tick - s.Since;
+            bool outside = s.Phase == SuitPhase.Entering && into < EnterOutsideTicks;
+            bool aboard = owner.Vertibird.IsAboard(s.SuitId);
+            // Getting out out of sight: the tick before it is let go it is moved, upside down, to where it is put down, so it appears there.
+            bool leaving = s.Phase == SuitPhase.Exiting && into >= ExitReleaseTicks - 1 && !aboard;
 
             // A suit aboard the Vertibird stands in its cabin, off the ground: its pilot is held at the suit's own place (not under it, which
             // would hang it below the aircraft; held characters do not push each other apart).
-            at.Position = outside ? s.BehindAt : owner.Vertibird.IsAboard(s.SuitId) ? suit.Position : InsideOf(suit.Position);
-            at.Yaw = suit.Yaw;
+            var place = outside ? s.BehindAt : leaving ? BehindOf(suit.Position, suit.Yaw) : aboard ? suit.Position : InsideOf(suit.Position);
+            Place(pilot, ref at, place, suit.Yaw, hidden: !outside && !aboard);
         }
+    }
+
+    /// <summary>
+    /// Drawn upside down (the body below its feet): a pilot hidden under its suit. The renderer draws a character between its last two places but
+    /// with its newest lean (CharacterFeed, CharacterPoseBlending.Leaning), so a pilot turned upside down the tick it goes under, and still upside
+    /// down the tick it comes back up, never shows on its way (upright, its head crossed the ground between the suit's feet for a frame).
+    /// </summary>
+    static readonly Quaternion UpsideDown = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI);
+
+    /// <summary>
+    /// Puts a held pilot at <paramref name="where"/> facing <paramref name="yaw"/>: upside down when <paramref name="hidden"/>, and also for the
+    /// one tick it comes up from there (it moves that tick), upright otherwise.
+    /// </summary>
+    static void Place(CharacterCold pilot, ref CharacterHot at, Vector3 where, float yaw, bool hidden)
+    {
+        var hold = pilot.ModHold!;
+        bool moves = Vector3.DistanceSquared(at.Position, where) > 1;
+        if (hidden) hold.Lean = UpsideDown;
+        else if (!(hold.Lean is not null && moves)) hold.Lean = null;
+        at.Position = where;
+        at.Yaw = yaw;
+    }
+
+    /// <summary>
+    /// Where a climbing pilot is held this tick, its facing and whether it is drawn hidden; sets its clip. The clips move the pilot themselves
+    /// (their root bone): in, from <see cref="ClimbBehind"/> behind the suit's place to that place, out the other way, so the pilot is held at the
+    /// suit's place. Meitou blends clips in and out over 0.2 s, read here from the clip's weight this tick (this system runs after the animation's):
+    /// climbing in, the part of the clip's move not yet drawn is made up by the pilot's place, so the pilot stays on the spot it walked to and turns
+    /// to the suit's facing meanwhile; climbing out, the pilot is hidden until the clip is drawn whole (blended with standing it showed its legs
+    /// between the suit's), and once the clip is over it fades out on the spot the clip ended on, where the pilot is let go
+    /// (<see cref="Suit.ClimbedOut"/>). Inside the suit when the clip in fades out, it is hidden at once.
+    /// </summary>
+    (Vector3 Where, float Yaw, bool Hidden) Climb(World world, Suit s, CharacterCold pilot, float yawNow)
+    {
+        bool entering = s.Phase == SuitPhase.Entering;
+        long into = world.Tick - s.Since;
+        bool playing = entering || into < PilotExitTicks;
+        var anim = pilot.Animation;
+        if (playing)
+        {
+            var clip = entering ? new ModClip(PilotEnterClip, s.Since + EnterTicks) : new ModClip(PilotExitClip, s.Since + PilotExitTicks);
+            if (pilot.ModClip != clip)
+            {
+                if (pilot.ModClip is not (null or { Name: PilotEnterClip or PilotExitClip })) return (s.HoldAt, s.HoldYaw, false);
+
+                pilot.ModClip = clip;
+                s.ClipIndex = -1;
+                s.ClipFrom = world.Tick;
+                s.ClipFull = false;
+                s.ClimbYaw = yawNow;
+            }
+            // From the tick after it is set, the clip the animation holds (reset every update) is this one.
+            else if (s.ClipIndex < 0 && world.Tick > s.ClipFrom && anim is { HeldIndex: >= 0 }) s.ClipIndex = anim.HeldIndex;
+        }
+        else if (pilot.ModClip is { Name: PilotExitClip }) pilot.ModClip = null;
+
+        // Its weight now; a clip never found in the animation is taken as drawn whole once a blend would be over.
+        float w = s.ClipIndex >= 0 ? ClipWeight(anim, s.ClipIndex) : world.Tick - s.ClipFrom > BlendTicks ? (playing ? 1 : 0) : 0;
+        if (w >= 0.999f) s.ClipFull = true;
+        var spot = s.HoldAt - Forward(s.HoldYaw) * ClimbBehind;
+        if (entering)
+        {
+            if (s.ClipFull) return (s.HoldAt, s.HoldYaw, w < 0.999f);
+
+            float yaw = s.ClimbYaw + WrapAngle(s.HoldYaw - s.ClimbYaw) * w;
+            return (spot + Forward(yaw) * (ClimbBehind * w), yaw, false);
+        }
+
+        if (playing) return (s.HoldAt, s.HoldYaw, !s.ClipFull);
+
+        s.ClimbedOut = w <= 0.001f;
+        return (spot + Forward(s.HoldYaw) * (ClimbBehind * w), s.HoldYaw, false);
+    }
+
+    /// <summary>
+    /// How many ticks a clip takes to blend in or out (0.2 s at Meitou's blend rate) and a little more: the fallback when its weight cannot be read.
+    /// </summary>
+    const int BlendTicks = 8;
+
+    /// <summary>
+    /// The weight of the clip <paramref name="index"/> on <paramref name="anim"/> now (0 when it does not play).
+    /// </summary>
+    static float ClipWeight(CharacterAnimation? anim, int index)
+    {
+        if (anim is null || index < 0) return 0;
+
+        for (int k = 0; k < anim.Count; k++)
+            if (anim.Layers[k].Definition == index) return Math.Clamp(anim.Layers[k].Weight, 0, 1);
+        return 0;
+    }
+
+    static Vector3 Forward(float yaw) => new(MathF.Sin(yaw), 0, MathF.Cos(yaw));
+
+    static float WrapAngle(float a)
+    {
+        a %= MathF.Tau;
+        return a > MathF.PI ? a - MathF.Tau : a <= -MathF.PI ? a + MathF.Tau : a;
+    }
+
+    /// <summary>
+    /// Holds a suit where it stood (<paramref name="want"/>) while its pilot climbs in or out at its place, or lets it go. Held, nothing pushes
+    /// it: Meitou's body separation would push it off the pilot standing in it (session 2: 32 m in 11 s). Never takes a suit another mod or the
+    /// Vertibird holds.
+    /// </summary>
+    void HoldSuit(World world, Suit s, bool want)
+    {
+        if (!want && !s.SuitHeld) return;
+
+        // Boarded in the middle of a climb: the Vertibird's cabin holds it; its pilot goes in out of sight.
+        if (want && owner.Vertibird.IsAboard(s.SuitId))
+        {
+            want = false;
+            s.Climbs = false;
+        }
+
+        var table = world.Characters;
+        if (!table.TryResolveNext(s.SuitId, out int q) || table.Cold(q) is not { } suit)
+        {
+            s.SuitHeld = false;
+            return;
+        }
+
+        if (!want)
+        {
+            if (s.SuitHeld && suit.ModHold?.By == Carrier) suit.ModHold = null;
+            s.SuitHeld = false;
+            return;
+        }
+
+        if (!s.SuitHeld)
+        {
+            if (suit.ModHold is not null) return;
+
+            suit.ModHold = new CharacterHold(Carrier);
+            s.SuitHeld = true;
+        }
+
+        ref var at = ref table.Next[q];
+        at.Position = s.HoldAt;
+        at.Yaw = s.HoldYaw;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="pilot"/> would be seen climbing into or out of <paramref name="suit"/>: its race has the pilot's clips, the suit is
+    /// not aboard the Vertibird (whose cabin holds it) and nobody else holds it.
+    /// </summary>
+    bool WillClimb(World world, CharacterId pilot, CharacterId suit) =>
+        Cold(world, pilot) is { Race: { } race } && ClimbRaces.Contains(race.StringId) && !owner.Vertibird.IsAboard(suit)
+        && Cold(world, suit) is { } held && (held.ModHold is null || held.ModHold.By == Carrier);
+
+    /// <summary>
+    /// Whether the pilot of <paramref name="s"/> is seen climbing in or out (its race has the clips; not aboard the Vertibird, whose cabin holds
+    /// the suit), and where: the suit's place and facing now.
+    /// </summary>
+    void SetClimb(World world, Suit s)
+    {
+        var table = world.Characters;
+        s.Climbs = WillClimb(world, s.PilotId, s.SuitId);
+        if (!s.Climbs) return;
+
+        table.TryResolveNext(s.SuitId, out int k);
+        s.HoldAt = table.Next[k].Position;
+        s.HoldYaw = table.Next[k].Yaw;
     }
 
     /// <summary>
@@ -633,7 +870,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
             pairs.TryGetValue(id, out var paired);
             suits[id] = new SuitInfo(phase, cold.Name, s is null ? "" : table.NameOf(s.PilotId), s?.Lamp == true, s?.Powered == true,
                 paired, paired.IsNone ? "" : table.NameOf(paired), !paired.IsNone && free.ContainsKey(paired) || IsFreeLater(world, paired, busy),
-                Detail(world, cold, s));
+                Detail(world, cold, s) + $", facing {(table.Next[slot].Yaw * 180 / MathF.PI % 360 + 360) % 360:0}");
         }
 
         foreach (var s in _suits.Values)
@@ -658,6 +895,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
     void Apply(World world, PopulationData? population, CharacterCold cold, CharacterId id, Suit? s, SuitPhase phase)
     {
         bool standing = cold.Medical is not { Incapacitated: true };
+        // A hold of the port's left on a suit it is not holding now (a load in the middle of a climb) is let go.
+        if (cold.ModHold?.By == Carrier && s is not { SuitHeld: true }) cold.ModHold = null;
         switch (phase)
         {
             case SuitPhase.Empty or SuitPhase.Approach:
@@ -723,9 +962,15 @@ internal sealed class Piloting(FweMeitouSystem owner)
                 if (table.TryResolveNext(s.PilotId, out int p) && table.TryResolveNext(s.SuitId, out int q))
                 {
                     var suitAt = table.Next[q];
-                    s.BehindAt = BehindOf(suitAt.Position, suitAt.Yaw);
-                    var d = table.Next[p].Position - s.BehindAt;
-                    if (d.X * d.X + d.Z * d.Z <= Reach * Reach) StartEntering(world, s);
+                    bool climbs = WillClimb(world, s.PilotId, s.SuitId);
+                    s.BehindAt = BehindOf(suitAt.Position, suitAt.Yaw, climbs ? ClimbBehind : Behind);
+                    var pilotAt = table.Next[p].Position;
+                    var d = pilotAt - s.BehindAt;
+                    float far = d.X * d.X + d.Z * d.Z;
+                    // A climber starts on the spot its clip starts from, or where it stopped short of it (someone stands there).
+                    bool stopped = Vector3.DistanceSquared(pilotAt, s.ApproachLast) < 0.25f;
+                    s.ApproachLast = pilotAt;
+                    if (climbs ? far <= ClimbReach * ClimbReach || stopped && far <= Reach * Reach : far <= Reach * Reach) StartEntering(world, s);
                 }
                 break;
             case SuitPhase.Entering:
@@ -758,7 +1003,9 @@ internal sealed class Piloting(FweMeitouSystem owner)
                     return;
                 }
 
-                if (!s.PilotOut && world.Tick - s.Since >= ExitReleaseTicks) PutOut(world, s, BehindNow(world, s));
+                // A climber is let go by the hold once its clip has faded out (Climb); this is the fallback at the end of the suit's clip.
+                if (!s.PilotOut && world.Tick - s.Since >= (s.Climbs ? ExitTicks : ExitReleaseTicks))
+                    PutOut(world, s, s.Climbs ? BehindOf(s.HoldAt, s.HoldYaw, ClimbBehind) : BehindNow(world, s));
                 if (world.Tick - s.Since >= ExitTicks) Clear(s);
                 break;
         }
@@ -798,7 +1045,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
         state.PilotOut = false;
         var table = world.Characters;
         table.TryResolveNext(suitId, out int q);
-        state.BehindAt = BehindOf(table.Next[q].Position, table.Next[q].Yaw);
+        state.BehindAt = BehindOf(table.Next[q].Position, table.Next[q].Yaw, WillClimb(world, pilotId, suitId) ? ClimbBehind : Behind);
+        state.ApproachLast = new Vector3(float.MaxValue);
         if (instant)
         {
             Inside(world, state);
@@ -836,6 +1084,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
     {
         s.Phase = SuitPhase.Entering;
         s.Since = world.Tick;
+        s.ClimbedOut = false;
+        SetClimb(world, s);
         _nextUpkeep = Math.Min(_nextUpkeep, world.Tick + 1);
         if (Cold(world, s.PilotId) is { } pilot) pilot.ModHold = new CharacterHold(Carrier);
     }
@@ -847,6 +1097,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     {
         s.Phase = SuitPhase.Inside;
         s.Since = world.Tick;
+        if (Cold(world, s.PilotId) is { ModClip.Name: PilotEnterClip or PilotExitClip } climber) climber.ModClip = null;
 
         // The suit starts from where it stands: an order it was given while empty (by its squad's AI) is replaced.
         if (At(world, s.SuitId) is { } here) world.GiveOrder(s.SuitId, TaskType.MoveCusOrdered, point: here);
@@ -877,6 +1128,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
                 s.Phase = SuitPhase.Exiting;
                 s.Since = world.Tick;
                 s.PilotOut = false;
+                s.ClimbedOut = false;
+                SetClimb(world, s);
                 _nextUpkeep = Math.Min(_nextUpkeep, world.Tick + 1);
                 break;
         }
@@ -891,6 +1144,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
         if (Cold(world, s.PilotId) is not { } pilot) return;
 
         pilot.ModHold = null;
+        if (pilot.ModClip is { Name: PilotEnterClip or PilotExitClip }) pilot.ModClip = null;
         Effect(world, s.PilotId, pilot, PilotEffect, false);
         // Without a place given (the suit is gone), where the pilot is, back up from under the ground.
         var where = at ?? (At(world, s.PilotId) is { } own ? own + new Vector3(0, Sink, 0) : null);
@@ -906,6 +1160,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
         s.PilotLid = default;
         s.PilotId = CharacterId.None;
         s.PilotOut = false;
+        s.Climbs = false;
     }
 
     /// <summary>
@@ -1183,7 +1438,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// <summary>
     /// The point behind a suit standing at <paramref name="at"/> facing <paramref name="yaw"/> (forward is (sin yaw, cos yaw)).
     /// </summary>
-    static Vector3 BehindOf(Vector3 at, float yaw) => at - new Vector3(MathF.Sin(yaw), 0, MathF.Cos(yaw)) * Behind;
+    static Vector3 BehindOf(Vector3 at, float yaw, float back = Behind) => at - new Vector3(MathF.Sin(yaw), 0, MathF.Cos(yaw)) * back;
 
     Vector3? BehindNow(World world, Suit s) =>
         world.Characters.TryResolveNext(s.SuitId, out int q) ? BehindOf(world.Characters.Next[q].Position, world.Characters.Next[q].Yaw) : null;
@@ -1312,6 +1567,14 @@ internal sealed class Piloting(FweMeitouSystem owner)
             hasher.Add(s.Since);
             hasher.Add(s.Lamp ? 1 : 0);
             hasher.Add(s.PilotOut ? 1 : 0);
+            hasher.Add(s.Climbs ? 1 : 0);
+            hasher.Add(s.HoldAt);
+            hasher.Add(s.HoldYaw);
+            hasher.Add(s.ClipIndex);
+            hasher.Add(s.ClipFrom);
+            hasher.Add(s.ClimbYaw);
+            hasher.Add(s.ClipFull ? 1 : 0);
+            hasher.Add(s.ClimbedOut ? 1 : 0);
         }
     }
 

@@ -29,6 +29,7 @@ if (mode is "all" or "armour") CheckArmour();
 if (mode is "all" or "ids") CheckIds();
 if (mode is "all" or "clothing") CheckClothing();
 if (mode is "all" or "piloting") CheckPiloting();
+if (mode is "all" or "climb") CheckClimb();
 if (mode is "all" or "vertibird") CheckVertibird();
 if (mode is "all" or "shootdown") CheckShootDown();
 if (mode is "all" or "sounds") CheckSounds();
@@ -220,6 +221,51 @@ void CheckPiloting()
     Check(Math.Abs(Piloting.ChargesPerHour * 240 - 500) < 1e-9, "piloting: a full fusion core (500) lasts 240 game hours of activity");
     p.Filters = FilterView.None;
     Check(p.Allows(Ask(pilot, enemy)) && p.Reaction(Blow(suit)) == BlowReactionKind.Heavy, "piloting: with nothing known, every filter leaves the game alone");
+}
+
+void CheckClimb()
+{
+    // The pilot's own clips, in the two skeletons of the original's "Nora locomotion" animation file: present, as long as the port times them,
+    // turned as the walk clip turns (so the pilot stands upright, not head down as a clip of another skeleton did in session 1), and carrying the
+    // pilot from about a body length behind the suit into its place (in) and back (out).
+    if (originalFolder is not { } folder || !Directory.Exists(folder))
+    {
+        Check(false, $"climb: the original's folder was not found ({Original.Why}; give --original=<folder>)");
+        return;
+    }
+
+    foreach (string file in new[] { "VanillaNoraLocomotion.skeleton", "VanillaVaultMaleMotion.skeleton" })
+    {
+        string path = Path.Combine(folder, file);
+        if (!File.Exists(path))
+        {
+            Check(false, $"climb: {file} not found in the original's folder");
+            continue;
+        }
+
+        var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(path));
+        Meitou.Data.Ogre.OgreAnimation? Anim(string n) => skel.Animations.FirstOrDefault(a => a.Name == n);
+        var (enter, exit, walk) = (Anim("t45_runtime_driver_enter"), Anim("t45_runtime_driver_exit"), Anim("walk lower"));
+        Check(enter is not null && MathF.Abs(enter.Length * 30 - Piloting.EnterTicks) < 2 && exit is not null && MathF.Abs(exit.Length * 30 - Piloting.PilotExitTicks) < 2,
+            $"climb: {file} holds the pilot's clips at the port's lengths (in {enter?.Length:0.##} s, out {exit?.Length:0.##} s)");
+        if (enter is null || exit is null || walk is null || skel.Bones.FirstOrDefault(b => b.Name == "root") is not { } root) continue;
+
+        Meitou.Data.Ogre.OgreAnimationTrack? Track(Meitou.Data.Ogre.OgreAnimation a) => a.Tracks.FirstOrDefault(t => t.Bone == root.Handle && t.KeyFrames.Count > 0);
+        if (Track(enter) is not { } inTrack || Track(exit) is not { } outTrack || Track(walk) is not { } walkTrack)
+        {
+            Check(false, $"climb: {file}: a clip has no root track");
+            continue;
+        }
+
+        var upright = walkTrack.KeyFrames[0].Rotation;
+        bool turned = inTrack.KeyFrames.Concat(outTrack.KeyFrames).All(k => MathF.Abs(Quaternion.Dot(Quaternion.Normalize(k.Rotation), Quaternion.Normalize(upright))) > 0.9998f);
+        var (inStart, inEnd) = (inTrack.KeyFrames[0].Translation, inTrack.KeyFrames[^1].Translation);
+        var (outStart, outEnd) = (outTrack.KeyFrames[0].Translation, outTrack.KeyFrames[^1].Translation);
+        Check(turned, $"climb: {file}: the pilot's clips turn the body as the walk clip does");
+        Check(MathF.Abs(inStart.Length() - Piloting.Behind) < 2 && MathF.Abs(inStart.Y) < 0.5f && inEnd.Length() < 0.5f
+              && outStart.Length() < 0.5f && Vector3.Distance(outEnd, inStart) < 0.5f,
+            $"climb: {file}: climbing in starts {inStart.Length():0.#} units from the suit's place and ends on it; climbing out goes back");
+    }
 }
 
 void CheckVertibird()
