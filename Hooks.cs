@@ -1,0 +1,34 @@
+using System.Reflection;
+using HarmonyLib;
+
+namespace FweMeitou;
+
+/// <summary>
+/// One Harmony patch and the game member it needs.
+/// </summary>
+/// <param name="Name">For the log's on/off list.</param>
+/// <param name="Wanted">The member, as a person would look it up in the source (said when it is missing).</param>
+/// <param name="Find">The method to patch, or null when this game lacks it.</param>
+/// <param name="Prefix">Runs before the method.</param>
+/// <param name="Postfix">Runs after the method (may change its result).</param>
+internal sealed record Hook(string Name, string Wanted, Func<MethodBase?> Find, HarmonyMethod? Prefix = null, HarmonyMethod? Postfix = null);
+
+/// <summary>
+/// Everything the mod patches, found BY NAME, in one place: a missing member leaves its part off with a log line (FweMeitouCheck applies every
+/// hook offline against the game the mod is built for). Everything else uses the public mod API.
+/// </summary>
+internal static class Hooks
+{
+    internal static readonly Hook[] All =
+    [
+        new("armour quality", "Meitou.Simulation.Combat.ArmourPiece.Create(ArmourData, float, bool)", ArmourQuality.Target,
+            Postfix: new HarmonyMethod(typeof(ArmourQuality), nameof(ArmourQuality.Postfix))),
+        new("clothing fit", "Meitou.Data.Characters.CharacterAppearance.AddWorn(GameRecord item, bool female, ...)", Clothing.Target,
+            Postfix: new HarmonyMethod(typeof(Clothing), nameof(Clothing.Postfix))),
+    ];
+
+    /// <summary>
+    /// Why a hook cannot be applied in this game, or null when it can.
+    /// </summary>
+    internal static string? Problem(Hook hook) => hook.Find() is null ? $"not in this game: {hook.Wanted}" : null;
+}

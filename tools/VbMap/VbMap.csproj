@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline analysis of the original's Vertibird files (session 3): bones, clips, which bone moves each VBAirPart piece. Never shipped.
+       Run: bin\Release\net11.0\VbMap.exe ORIGINAL_FOLDER [bones|map] -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GameDir Condition="'$(GameDir)' == ''">$(LOCALAPPDATA)\Meitou\versions\0.32.0</GameDir>
+    <AssemblySearchPath_UseCandidateAssemblyFiles>false</AssemblySearchPath_UseCandidateAssemblyFiles>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Meitou.Data" HintPath="$(GameDir)\Meitou.Data.dll" Private="true" />
+    <Reference Include="Meitou.Core" HintPath="$(GameDir)\Meitou.Core.dll" Private="true" />
+  </ItemGroup>
+</Project>

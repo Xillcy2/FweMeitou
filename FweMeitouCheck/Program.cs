@@ -1,0 +1,524 @@
+using System.Numerics;
+using System.Reflection;
+using HarmonyLib;
+using Meitou.Modding;
+using Meitou.Data.Gameplay.Bodies;
+using Meitou.Simulation;
+using Meitou.Simulation.Bodies;
+using Meitou.Simulation.Combat;
+using FweMeitou;
+
+// Offline checks of Wasteland Expedition Port against the game it was built for (see FweMeitouCheck.csproj). Exit code = the number of failures.
+string gameDir = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "GameDir")?.Value ?? "";
+Console.WriteLine($"game: {gameDir}");
+
+// The game DLLs this check references are copied beside it; anything they need in turn (Silk.NET, Bepu...) comes from the game folder.
+AppDomain.CurrentDomain.AssemblyResolve += (_, e) => FromGame(gameDir, e.Name);
+
+int failures = 0;
+string mode = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "all";
+
+// The original's folder for the model checks: the game's own lookup, else --original=<folder> (a scratch install's Workshop copy).
+string? originalFolder = Original.Folder
+                         ?? args.FirstOrDefault(a => a.StartsWith("--original=", StringComparison.Ordinal))?["--original=".Length..];
+
+if (mode is "all" or "hooks") CheckHooks();
+if (mode is "all" or "settings") CheckSettings();
+if (mode is "all" or "save") CheckSave();
+if (mode is "all" or "armour") CheckArmour();
+if (mode is "all" or "ids") CheckIds();
+if (mode is "all" or "clothing") CheckClothing();
+if (mode is "all" or "piloting") CheckPiloting();
+if (mode is "all" or "vertibird") CheckVertibird();
+if (mode is "all" or "shootdown") CheckShootDown();
+if (mode is "all" or "sounds") CheckSounds();
+if (mode is "all" or "lasers") CheckLasers();
+
+Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
+return failures;
+
+void Check(bool ok, string what)
+{
+    Console.WriteLine((ok ? "PASS " : "FAIL ") + what);
+    if (!ok) failures++;
+}
+
+void CheckHooks()
+{
+    var harmony = new Harmony("fwemeitou.check");
+    foreach (var hook in Hooks.All)
+    {
+        string? problem = Hooks.Problem(hook);
+        Check(problem is null, $"{hook.Name}: {problem ?? Describe(hook.Find()!)}");
+        if (problem is not null) continue;
+
+        try
+        {
+            harmony.Patch(hook.Find()!, hook.Prefix, hook.Postfix);
+            Check(true, $"{hook.Name}: patch applied");
+            if (hook.Name == "armour quality") CheckPatchedCreate();
+        }
+        catch (Exception e)
+        {
+            Check(false, $"{hook.Name}: patch refused: {e.GetBaseException().Message}");
+        }
+    }
+
+    harmony.UnpatchAll("fwemeitou.check");
+}
+
+void CheckPatchedCreate()
+{
+    // The game's own ArmourPiece.Create, patched, on a table record at level 50 (graded): the postfix's values come back.
+    var data = new Meitou.Data.Gameplay.Combat.ArmourData { StringId = "5300009-FO4Equipment.mod", Name = "check" };
+    ArmourQuality.On = true;
+    var on = Meitou.Simulation.Combat.ArmourPiece.Create(data, 0.5f, true);
+    ArmourQuality.On = false;
+    var off = Meitou.Simulation.Combat.ArmourPiece.Create(data, 0.5f, true);
+    float t = ArmourQuality.FactorOfLevel(50);
+    Check(Near(on.CutDefence, t * 0.62f) && Near(on.PierceDefence, t * 56f),
+        $"armour quality: the patched game method returns the port's values (cut {on.CutDefence:0.000}, pierce {on.PierceDefence:0.0}; game's own {off.CutDefence:0.000}, {off.PierceDefence:0.0})");
+}
+
+void CheckSettings()
+{
+    // The game builds the group with an internal constructor (ModSettingsGroup(modId, name, target)); it throws on a setting it refuses.
+    try
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        object?[] arguments = ["FweMeitou", "Wasteland Expedition Port", new FweMeitouSettings()];
+        var group = (ModSettingsGroup)Activator.CreateInstance(typeof(ModSettingsGroup), flags, null, arguments, null)!;
+        var shown = group.Settings.Select(s => $"{s.Label} [{s.Kind}]");
+        Check(true, $"settings: {group.Settings.Count} accepted: {string.Join(" | ", shown)}");
+    }
+    catch (Exception e)
+    {
+        Check(false, $"settings refused: {e.GetBaseException().Message}");
+    }
+}
+
+void CheckSave()
+{
+    var system = FweMeitouSystem.ForTest(true, (0x1234_0000_0000_0001UL, 0x1234_0000_0000_0002UL), (7UL, 8UL));
+    system.Piloting.AddForTest(0x1234_0000_0000_0002UL, 0x1234_0000_0000_0001UL, true);
+    system.Piloting.AddForTest(8UL, 0, true);
+    system.Piloting.AddForTest(99UL, 0, false);
+    byte[] first = Bytes(system);
+    var loaded = new FweMeitouSystem();
+    loaded.Read(new MemoryStream(first));
+    Check(first.AsSpan().SequenceEqual(Bytes(loaded)), $"save: write, read, write gives the same {first.Length} bytes");
+    var suits = loaded.Piloting.ForTest().OrderBy(x => x.Suit).ToList();
+    Check(suits.Count == 2 && suits[0] == (8UL, 0UL, true, SuitPhase.Empty) && suits[1] == (0x1234_0000_0000_0002UL, 0x1234_0000_0000_0001UL, true, SuitPhase.Inside),
+        $"save: a pilot inside and a lamp kept, an empty suit without a lamp not saved ({string.Join(", ", suits)})");
+
+    var old = new FweMeitouSystem();
+    old.Read(new MemoryStream([1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]));
+    Check(Bytes(old).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())), "save: session 1's format 1 starts the mod's state fresh");
+
+    var cut = new FweMeitouSystem();
+    cut.Read(new MemoryStream(first[..^5]));
+    Check(Bytes(cut).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())) && cut.ForTestState() == (false, 0),
+        "save: format 3 cut off starts everything fresh without throwing");
+
+    var two = new FweMeitouSystem();
+    two.Read(new MemoryStream([2, 1, 0, 0, 0, 0, 0, 0, 0, 0]));
+    Check(Bytes(two).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())) && two.ForTestState() == (false, 0), "save: session 2's format 2 starts the mod's state fresh");
+
+    var newer = new FweMeitouSystem();
+    newer.Read(new MemoryStream([255]));
+    Check(Bytes(newer).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())), "save: a newer format starts fresh without throwing");
+
+    var junk = new FweMeitouSystem();
+    junk.Read(new MemoryStream([1, 1, 5, 0, 0, 0, 9]));
+    Check(Bytes(junk).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())), "save: cut-off data starts fresh without throwing");
+}
+
+void CheckArmour()
+{
+    // The DLL's factor: level 5 and below 0.75, 95 and up 1, linear between.
+    Check(Math.Abs(ArmourQuality.FactorOfLevel(0) - 0.75f) < 1e-6 && Math.Abs(ArmourQuality.FactorOfLevel(5) - 0.75f) < 1e-6, "armour: t(0) = t(5) = 0.75");
+    Check(Math.Abs(ArmourQuality.FactorOfLevel(50) - (0.75f + 45 * 0.25f / 90)) < 1e-6, "armour: t(50) = 0.875");
+    Check(Math.Abs(ArmourQuality.FactorOfLevel(95) - 1f) < 1e-6 && Math.Abs(ArmourQuality.FactorOfLevel(100) - 1f) < 1e-6, "armour: t(95) = t(100) = 1");
+    Check(ArmourQuality.Table.Count == 161, $"armour: {ArmourQuality.Table.Count} records in the table (the DLL has 161)");
+
+    // One record worked by hand from the DLL (5300009: cut 0.62, 1 - stun 0.88, blunt 0.42, pierce 56) at level 50.
+    var data = new Meitou.Data.Gameplay.Combat.ArmourData { StringId = "5300009-FO4Equipment.mod", Name = "check" };
+    var piece = new Meitou.Simulation.Combat.ArmourPiece(data, 0.5f, 0.1f, 0.1f, 1f, 0.5f, 0.7f, 0.9f, 1f);
+    float t = ArmourQuality.FactorOfLevel(50);
+    var got = ArmourQuality.Apply(piece, t);
+    Check(Near(got.CutDefence, t * 0.62f) && Near(got.BluntDefence, t * 0.42f) && Near(got.PierceDefence, t * 56f) && Near(got.CutIntoStun, 1 - t * 0.88f),
+        $"armour: 5300009 at level 50: cut {got.CutDefence:0.000} blunt {got.BluntDefence:0.000} pierce {got.PierceDefence:0.00} stun {got.CutIntoStun:0.000}");
+    Check(Near(got.Stealth, 0.7f) && Near(got.Athletics, 0.9f), "armour: 5300009 has no stealth/athletics entry: the game's values stay");
+
+    // A bonus above 1 scales; a penalty stays (5300054 dodge 1.04, 5300063 stealth 0.95).
+    Check(Near(ArmourQuality.Scaled(1.04f, 0.75f), 1.03f) && Near(ArmourQuality.Scaled(0.95f, 0.75f), 0.95f), "armour: bonus scaled, penalty kept");
+    var other = ArmourQuality.Apply(piece with { Data = data with { StringId = "not-in-table" } }, t);
+    Check(other == piece with { Data = data with { StringId = "not-in-table" } }, "armour: a record not in the table is unchanged");
+}
+
+void CheckIds()
+{
+    // Every armour id of the DLL's table is in the record table, and the named records are there.
+    var ids = RecordIds.Table.Select(e => e.Id).ToHashSet();
+    Check(ArmourQuality.Table.Keys.All(ids.Contains), "ids: every armour record of the DLL's table is checked at load");
+    Check(RecordIds.Table.Count(e => e.Part != "armour") == 34, $"ids: {RecordIds.Table.Count(e => e.Part != "armour")} named records");
+    Check(Piloting.SuitRaces.Count == 7 && Piloting.SuitRaces.All(ids.Contains), "ids: the seven power armour races are checked at load");
+    Check(RecordIds.Table.Select(e => e.Id).Distinct().Count() == RecordIds.Table.Length, "ids: no id twice");
+}
+
+void CheckClothing()
+{
+    Check(Clothing.Table.Count == 166, $"clothing: {Clothing.Table.Count} refits (the DLL has 166)");
+    Check(Clothing.RefitOf(".\\data\\items\\armour\\meshes\\Samurai6 Armor_F.mesh", true) == ".\\mods\\FO4Commonwealth\\FO4VE_female_Samurai6 Armor_F_14679ee282.mesh",
+        $"clothing: Holy Chest Plate (female) -> {Clothing.RefitOf(".\\data\\items\\armour\\meshes\\Samurai6 Armor_F.mesh", true)}");
+    Check(Clothing.RefitOf("x\\Samurai6 Armor_F.mesh", false) is null, "clothing: a female mesh is not refit for a male body");
+    Check(Clothing.Races.Count == 5, "clothing: five Fallout races");
+}
+
+void CheckPiloting()
+{
+    var system = new FweMeitouSystem();
+    var p = system.Piloting;
+    CharacterId Id(int n) => new(n, 1);
+    var (suit, nocore, empty, busy, npc, pilot, other, enemy) = (Id(1), Id(2), Id(3), Id(4), Id(5), Id(6), Id(7), Id(8));
+    p.Filters = new FilterView(
+        new() { [suit] = Role.Driven, [nocore] = Role.Driven | Role.NoCore, [empty] = Role.EmptySuit, [busy] = Role.Busy, [npc] = Role.NpcSuit, [pilot] = Role.Held },
+        new() { [suit] = pilot },
+        new() { [pilot] = suit });
+    EngageAsk Ask(CharacterId a, CharacterId t, bool picked = false) => new(1, a, t, EngageKind.Choice, picked, false);
+
+    Check(p.Allows(Ask(suit, enemy)) && p.Allows(Ask(enemy, suit)) && p.Allows(Ask(npc, enemy)), "piloting: a driven suit fights and is fought");
+    Check(!p.Allows(Ask(nocore, enemy)) && p.Allows(Ask(enemy, nocore)), "piloting: a suit without a core does not start a fight, but can be attacked");
+    Check(!p.Allows(Ask(empty, enemy)) && p.Allows(Ask(enemy, empty)) && !p.Allows(Ask(busy, enemy)) && !p.Allows(Ask(enemy, busy))
+          && p.Allows(Ask(enemy, busy, picked: true)),
+        "piloting: an empty or busy suit does not fight; a parked empty suit may be attacked; a busy one only by the player's own pick");
+    Check(!p.Allows(Ask(pilot, enemy)) && !p.Allows(Ask(enemy, pilot)) && !p.Allows(Ask(enemy, pilot, picked: true)), "piloting: a pilot inside neither fights nor is fought");
+
+    var onPilot = new PendingHit { Source = CombatHitSource.Melee, Attacker = enemy, Victim = pilot };
+    p.HitLanding(ref onPilot);
+    var byNoCore = new PendingHit { Source = CombatHitSource.Melee, Attacker = nocore, Victim = enemy };
+    p.HitLanding(ref byNoCore);
+    var bySuit = new PendingHit { Source = CombatHitSource.Melee, Attacker = suit, Victim = enemy };
+    p.HitLanding(ref bySuit);
+    Check(onPilot.Cancelled && byNoCore.Cancelled && !bySuit.Cancelled, "piloting: no hit lands on a pilot inside, a coreless suit lands no blow, a driven suit does");
+
+    BlowReactionAsk Blow(CharacterId v) => new(1, CombatHitSource.Melee, enemy, v, 0, 0, default, 50, 10, BlowReactionKind.Heavy);
+    Check(p.Reaction(Blow(suit)) == BlowReactionKind.None && p.Reaction(Blow(npc)) == BlowReactionKind.None && p.Reaction(Blow(empty)) == BlowReactionKind.None
+          && p.Reaction(Blow(enemy)) == BlowReactionKind.Heavy, "piloting: power armour is never staggered, anyone else is as the game says");
+
+    Check(p.Gain(new ExperienceGain(1, suit, StatsEnumerated.MeleeAttack, 3, ExperienceSource.Other)) == 0
+          && p.Gain(new ExperienceGain(1, suit, StatsEnumerated.Toughness, 3, ExperienceSource.Other)) == 0
+          && p.Gain(new ExperienceGain(1, empty, StatsEnumerated.Athletics, 3, ExperienceSource.Other)) == 0
+          && p.Gain(new ExperienceGain(1, npc, StatsEnumerated.MeleeAttack, 3, ExperienceSource.Other)) == 3
+          && p.Gain(new ExperienceGain(1, pilot, StatsEnumerated.MeleeAttack, 3, ExperienceSource.Other)) == 3,
+        "piloting: the player's suits keep their stats; an NPC suit and the pilot's own gains are left alone");
+    Check(p.QueuedForTest() == 2, $"piloting: both of a driven suit's gains (melee attack, toughness) wait for its pilot ({p.QueuedForTest()} queued)");
+
+    Check(p.Defence(new DefenceChoiceAsk(1, enemy, suit, 0, 0, 0, false, 0.5f, 0.5f, -1)) == -1, "piloting: no defence picked stays none");
+    Check(Piloting.PilotSkills.Length == 15 && !Piloting.PilotSkills.Contains(StatsEnumerated.Strength) && !Piloting.PilotSkills.Contains(StatsEnumerated.Toughness),
+        "piloting: the pilot drives with 15 combat skills; the suit keeps its strength and toughness");
+    Check(Math.Abs(Piloting.ChargesPerHour * 240 - 500) < 1e-9, "piloting: a full fusion core (500) lasts 240 game hours of activity");
+    p.Filters = FilterView.None;
+    Check(p.Allows(Ask(pilot, enemy)) && p.Reaction(Blow(suit)) == BlowReactionKind.Heavy, "piloting: with nothing known, every filter leaves the game alone");
+}
+
+void CheckVertibird()
+{
+    // The owner's rule (session 3): a driven suit fights with the better of its own and its pilot's level, skill by skill.
+    Check(Piloting.SkillBonus(30, 50) == 20 && Piloting.SkillBonus(60, 50) == 0 && Piloting.SkillBonus(50, 50) == 0,
+        "piloting: a suit gets its pilot's level only where it is higher (30 vs 50: +20; 60 vs 50: +0)");
+
+    // Saving in flight: the aircraft, its drop-off and its passengers come back as they were.
+    var system = new FweMeitouSystem();
+    system.Vertibird.SetForTest(VbPhase.Cruise, new Vector3(1000.5f, 2500, -3000), 1.25f, new Vector2(52000, -81000), (0x55UL, 1), (0x56UL, 7), (0x57UL, 0));
+    byte[] first = Bytes(system);
+    var loaded = new FweMeitouSystem();
+    loaded.Read(new MemoryStream(first));
+    Check(first.AsSpan().SequenceEqual(Bytes(loaded)), $"vertibird: a save in flight writes, reads and writes the same {first.Length} bytes");
+    var st = loaded.Vertibird.ForTest();
+    Check(st.Phase == VbPhase.Cruise && st.Pos == new Vector3(1000.5f, 2500, -3000) && Near(st.Yaw, 1.25f) && st.PhaseTicks == 77 && st.ClipTicks == 123
+          && st.HasDropoff && st.Dropoff == new Vector2(52000, -81000) && st.Riders.SequenceEqual([(0x55UL, 1), (0x56UL, 7), (0x57UL, 0)]),
+        $"vertibird: phase, place, facing, clocks, drop-off and three passengers read back ({st.Phase}, {st.Pos}, {st.Riders.Length} aboard)");
+    var cut = new FweMeitouSystem();
+    cut.Read(new MemoryStream(first[..^6]));
+    Check(cut.Vertibird.ForTest().Phase == VbPhase.None && cut.ForTestState() == (false, 0), "vertibird: a save cut off in its passengers starts fresh");
+    var none = new FweMeitouSystem();
+    var noneBack = new FweMeitouSystem();
+    noneBack.Read(new MemoryStream(Bytes(none)));
+    Check(Bytes(noneBack).AsSpan().SequenceEqual(Bytes(none)) && noneBack.Vertibird.ForTest().Phase == VbPhase.None && !noneBack.Vertibird.ForTest().HasDropoff,
+        $"vertibird: none called is saved and read back as none ({Bytes(none).Length} bytes in all)");
+
+    // The aircraft's place: the model's nose (-Z) goes the way the yaw faces, (sin yaw, cos yaw).
+    var w = Vertibird.AircraftWorld(new Vector3(5, 6, 7), 0.7f);
+    var nose = Vector3.TransformNormal(-Vector3.UnitZ, w);
+    Check(Vector3.Distance(nose, new Vector3(MathF.Sin(0.7f), 0, MathF.Cos(0.7f))) < 1e-5f && Vector3.Transform(Vector3.Zero, w) == new Vector3(5, 6, 7),
+        "vertibird: the nose points the way it faces, the model's ground point is its place");
+
+    // The cabin: six seats, the gunner at the left door, two places for power armour, all inside; the door point outside the right door.
+    var spots = Vertibird.Spots;
+    Check(spots.Length == 9 && spots.Count(s => s.Seated) == 6 && spots.Count(s => s.ForSuit) == 2 && spots.Count(s => s.Gunner) == 1
+          && spots.All(s => MathF.Abs(s.At.X) < 20 && s.At.Z is > -18 and < 6 && Near(s.At.Y, 20)) && spots[0].At.X < 0 && spots[0].Facing.X < 0,
+        "vertibird: 6 seats, the gunner at the left door facing out, 2 places for power armour, all in the cabin");
+    Check(Vertibird.DoorModel.X > 24 && Vertibird.DoorModel.Y == 0, "vertibird: passengers board and get out on the ground outside the right door");
+
+    // The original's model: the skeleton, its clips and the pieces, each on its bone (VBAirPart<n> on bone n % 256).
+    if (originalFolder is not { } folder || !Directory.Exists(folder))
+    {
+        Check(false, $"vertibird: the original's folder was not found ({Original.Why}; give --original=<folder>)");
+        return;
+    }
+
+    var model = VertibirdModel.Load(folder, out string note);
+    Check(model is { BoneCount: 78, Parts.Count: 71 }, $"vertibird: model read: {note}");
+    if (model is null) return;
+
+    Check(model.Parts.Any(p => p.File == "VBAirPart286.mesh" && p.Bone == model.Bone("LeftDoor"))
+          && model.Parts.Any(p => p.File == "VBAirPart288.mesh" && p.Bone == model.Bone("RightDoor"))
+          && model.Parts.Any(p => p.File == "VBAirPart257.mesh" && p.Bone == model.Bone("COM"))
+          && model.Parts.Any(p => p.File == "VBAirPart06.mesh" && p.Bone == model.Bone("LeftPropeller")),
+        "vertibird: pieces 286, 288, 257 and 06 ride the left door, the right door, the body and the left propeller");
+    Check(Near1(model.Length(VbClip.Land), 4.5f) && Near1(model.Length(VbClip.Touchdown), 2.333f) && Near1(model.Length(VbClip.Takeoff), 5f)
+          && model.Length(VbClip.Ground) > 0 && model.Length(VbClip.Forward) > 0 && model.Length(VbClip.Hover) > 0,
+        $"vertibird: clip lengths Land {model.Length(VbClip.Land):0.00}, Touchdown {model.Length(VbClip.Touchdown):0.00}, Takeoff {model.Length(VbClip.Takeoff):0.00} s");
+
+    var g = new Matrix4x4[model.BoneCount];
+    bool finite = true;
+    foreach (var clip in Enum.GetValues<VbClip>())
+    for (float t = 0; t <= model.Length(clip); t += 0.25f)
+    {
+        model.Pose(clip, t, VbClip.Forward, 1, 0.5f, t, g);
+        finite &= g.All(m => float.IsFinite(m.M11) && float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43));
+    }
+    Check(finite, "vertibird: every clip poses every bone finitely (blended and with the rotors)");
+
+    int door = model.Bone("RightDoor");
+    model.Pose(VbClip.Ground, 1, VbClip.Ground, 0, 1, 0, g);
+    float open = g[door].M43;
+    model.Pose(VbClip.Takeoff, model.Length(VbClip.Takeoff), VbClip.Takeoff, 0, 1, 0, g);
+    float shut = g[door].M43;
+    Check(open - shut > 15, $"vertibird: the right door stands open on the ground and shuts in the take-off (z {open:0.0} vs {shut:0.0})");
+    model.Pose(VbClip.Forward, 2, VbClip.Forward, 0, 1, 0, g);
+    var body = model.BodyOffset(g);
+    Check(Vector3.Transform(new Vector3(5, 20, -9), body) is var seat && Vector3.Distance(seat, new Vector3(5, 20, -9)) < 0.5f,
+        "vertibird: in forward flight the cabin is where it is landed (the body does not move)");
+    model.Pose(VbClip.Forward, 1, VbClip.Forward, 0, 1, 0, g);
+    var p1 = g[model.Bone("LeftPropeller") + 1];
+    model.Pose(VbClip.Forward, 1, VbClip.Forward, 0, 1, 0.5f, g);
+    Check(!g[model.Bone("LeftPropeller") + 1].Equals(p1), "vertibird: the rotor loop turns the propeller blades");
+
+    // Landing sites: flat open ground takes the target itself; a hole there moves it out; ground not read waits; the sea never.
+    var flat = new FakeGround((x, z) => 500, (x, z) => true, (x, z) => false);
+    Check(Vertibird.FindSite(flat, new Vector2(1000, 2000), 0, 1300, Vertibird.FlatRange, out var site, out _, out _) && Near(site.X, 1000) && Near(site.Z, 2000) && Near(site.Y, 500),
+        $"vertibird: flat ground lands on the target ({site})");
+    var hole = new FakeGround((x, z) => 500, (x, z) => (x - 1000) * (x - 1000) + (z - 2000) * (z - 2000) > 300 * 300, (x, z) => false);
+    Check(Vertibird.FindSite(hole, new Vector2(1000, 2000), 0, 1300, Vertibird.FlatRange, out site, out _, out _) && Vector2.Distance(new Vector2(site.X, site.Z), new Vector2(1000, 2000)) > 300 + 119,
+        $"vertibird: a blocked target moves the landing out of it ({Vector2.Distance(new Vector2(site.X, site.Z), new Vector2(1000, 2000)):0} away)");
+    var flareSite = Vertibird.FindSite(flat, new Vector2(0, 0), 220, 1300, Vertibird.FlatRange, out site, out _, out _);
+    Check(flareSite && new Vector2(site.X, site.Z).Length() >= 220 - 0.01f, $"vertibird: near a flare it lands at least 220 away, not on the caller ({new Vector2(site.X, site.Z).Length():0})");
+    var streaming = new FakeGround((x, z) => 500, (x, z) => true, (x, z) => true);
+    Check(!Vertibird.FindSite(streaming, new Vector2(0, 0), 0, 1300, Vertibird.FlatRange, out _, out bool waiting, out _) && waiting, "vertibird: ground not read yet: no site, waiting");
+    var sea = new FakeGround((x, z) => 50, (x, z) => true, (x, z) => false);
+    Check(!Vertibird.FindSite(sea, new Vector2(0, 0), 0, 1300, Vertibird.FlatRange, out _, out waiting, out string seaWhy) && !waiting, "vertibird: under the water: no site");
+    var slope = new FakeGround((x, z) => 500 + x * 0.5f, (x, z) => true, (x, z) => false);
+    Check(!Vertibird.FindSite(slope, new Vector2(0, 0), 0, 3000, Vertibird.RoughRange, out _, out _, out string slopeWhy), $"vertibird: a steep slope (1 in 2) is no site, even rough ({slopeWhy})");
+    var gentle = new FakeGround((x, z) => 500 + x * 0.15f, (x, z) => true, (x, z) => false);
+    Check(!Vertibird.FindSite(gentle, new Vector2(0, 0), 0, 1300, Vertibird.FlatRange, out _, out _, out _)
+          && Vertibird.FindSite(gentle, new Vector2(0, 0), 0, 3000, Vertibird.RoughRange, out _, out _, out _),
+        "vertibird: a gentle slope (15 in 100) is too uneven to be flat, fine as rough ground");
+    Check(seaWhy.Contains("in the water", StringComparison.Ordinal), $"vertibird: a failed search says why ({seaWhy})");
+
+    // Picking: a ray from above through the fuselage hits it; one beside it misses.
+    Check(VertibirdUi.Ray(new Vector3(0, 300, 0), -Vector3.UnitY, new Vector3(-24, 0, -52), new Vector3(24, 50, 70)) is { } t1 && Near(t1, 250)
+          && VertibirdUi.Ray(new Vector3(60, 300, 0), -Vector3.UnitY, new Vector3(-24, 0, -52), new Vector3(24, 50, 70)) is null,
+        "vertibird: a click on the fuselage picks it, beside it does not");
+
+    // Fights: passengers are nobody's target and fight no one, but the gunner while the gun may fire.
+    var vb = new FweMeitouSystem().Vertibird;
+    CharacterId Id(int n) => new(n, 1);
+    EngageAsk Ask(CharacterId a, CharacterId t) => new(1, a, t, EngageKind.Choice, false, false);
+    vb.Filter = new VbFilter([Id(1), Id(2)], Id(1), true);
+    Check(!vb.Allows(Ask(Id(9), Id(2)), null, true) && !vb.Allows(Ask(Id(2), Id(9)), null, true) && vb.Allows(Ask(Id(1), Id(9)), null, true)
+          && vb.Allows(Ask(Id(8), Id(9)), null, true),
+        "vertibird: a passenger is no target and does not fight; the gunner does; others are left alone");
+    vb.Filter = new VbFilter([Id(1), Id(2)], Id(1), false);
+    var hit = new PendingHit { Source = CombatHitSource.Projectile, Attacker = Id(9), Victim = Id(2) };
+    vb.HitLanding(null, ref hit);
+    Check(!vb.Allows(Ask(Id(1), Id(9)), null, true) && hit.Cancelled, "vertibird: in fast flight the gunner holds fire; nothing lands on a passenger");
+}
+
+void CheckShootDown()
+{
+    // Session 4: with the setting on, an enemy's shot at someone aboard strikes the hull; blows only while it is on the ground.
+    CharacterId Id(int n) => new(n, 1);
+    EngageAsk Ask(CharacterId a, CharacterId t) => new(1, a, t, EngageKind.Choice, false, false);
+    var system = new FweMeitouSystem();
+    var vb = system.Vertibird;
+    vb.SetForTest(VbPhase.Cruise, new Vector3(0, 2500, 0), 0, new Vector2(0, 0), (1UL, 1), (2UL, 2));
+    var (gunner, rider, shooter, brawler) = (Id(1), Id(2), Id(9), Id(8));
+
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: true, landed: false);
+    Check(vb.Allows(Ask(shooter, rider), null, true) && !vb.Allows(Ask(brawler, rider), null, false) && !vb.Allows(Ask(gunner, rider), null, true),
+        "shoot-down: in flight a shooter may aim at someone aboard, a melee fighter may not, nobody aboard at each other");
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: true, landed: true);
+    Check(vb.Allows(Ask(brawler, rider), null, false), "shoot-down: on the ground melee fighters may attack the people aboard too");
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: false, landed: true);
+    Check(!vb.Allows(Ask(shooter, rider), null, true) && !vb.Allows(Ask(brawler, rider), null, false), "shoot-down off: nobody aboard can be attacked");
+
+    float Hull() => vb.ForTestHull().Hull;
+    PendingHit Hit(CombatHitSource source, CharacterId attacker, float cut, float blunt, float pierce) =>
+        new() { Source = source, Attacker = attacker, Victim = rider, Packet = new DamagePacket(cut, blunt, pierce, 0, 1, 0) };
+
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: true, landed: false);
+    float before = Hull();
+    var bolt = Hit(CombatHitSource.Projectile, shooter, 10, 5, 25);
+    vb.HitLanding(null, ref bolt);
+    Check(bolt.Cancelled && Near(before - Hull(), 40), $"shoot-down: a bolt at a passenger misses them and takes its 40 damage off the hull ({before:0} -> {Hull():0})");
+    var blow = Hit(CombatHitSource.Melee, brawler, 30, 0, 0);
+    vb.HitLanding(null, ref blow);
+    var own = Hit(CombatHitSource.Projectile, gunner, 0, 0, 50);
+    vb.HitLanding(null, ref own);
+    Check(blow.Cancelled && own.Cancelled && Near(before - Hull(), 40), "shoot-down: in flight a blow and a passenger's own shot do the hull nothing");
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: true, landed: true);
+    var grounded = Hit(CombatHitSource.Melee, brawler, 30, 0, 0);
+    vb.HitLanding(null, ref grounded);
+    Check(grounded.Cancelled && Near(before - Hull(), 70), "shoot-down: on the ground a blow strikes the hull");
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: false, landed: true);
+    var off = Hit(CombatHitSource.Projectile, shooter, 0, 0, 500);
+    vb.HitLanding(null, ref off);
+    Check(off.Cancelled && Near(before - Hull(), 70), "shoot-down off: shots at people aboard are stopped and do the hull nothing");
+    vb.Filter = new VbFilter([gunner, rider], gunner, true, shootDown: true, landed: false);
+    var huge = Hit(CombatHitSource.Projectile, shooter, 0, 0, 1e6f);
+    vb.HitLanding(null, ref huge);
+    Check(Hull() == 0, "shoot-down: the hull stops at 0");
+
+    // The hull and the fall are saved.
+    vb.SetForTest(VbPhase.Crashing, new Vector3(100, 2000, -50), 0.4f, new Vector2(0, 0), (1UL, 1));
+    vb.SetHullForTest(321.5f, -0.3f, 0.45f);
+    byte[] first = Bytes(system);
+    var loaded = new FweMeitouSystem();
+    loaded.Read(new MemoryStream(first));
+    Check(first.AsSpan().SequenceEqual(Bytes(loaded)) && loaded.Vertibird.ForTestHull() == (321.5f, -0.3f, 0.45f) && loaded.Vertibird.ForTest().Phase == VbPhase.Crashing,
+        $"shoot-down: a save while it falls keeps the phase, hull and tilt ({loaded.Vertibird.ForTestHull()})");
+    Check(first[0] == FweMeitouSystem.SaveFormat && FweMeitouSystem.SaveFormat == 4, "save: format 4 (session 4 added the hull and the fall)");
+    var three = new FweMeitouSystem();
+    three.Read(new MemoryStream([3, .. first[1..]]));
+    Check(Bytes(three).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())) && three.Vertibird.ForTest().Phase == VbPhase.None,
+        "save: session 3's format 3 starts the mod's state fresh");
+    var fresh = new FweMeitouSystem();
+    fresh.Vertibird.SetForTest(VbPhase.Crashing, new Vector3(100, 2000, -50), 0.4f, new Vector2(0, 0), (1UL, 1));
+    fresh.Vertibird.SetHullForTest(float.NaN, 0, 0);
+    var nan = new FweMeitouSystem();
+    nan.Read(new MemoryStream(Bytes(fresh)));
+    Check(nan.Vertibird.ForTest().Phase == VbPhase.None, "shoot-down: a save with a broken hull value starts fresh");
+
+    // The fall's tilt: no tilt is the plain placement; a nose-down pitch points the nose below the horizon.
+    var flat = Vertibird.AircraftWorld(new Vector3(1, 2, 3), 0.7f, 0, 0);
+    var tilted = Vertibird.AircraftWorld(new Vector3(1, 2, 3), 0.7f, -0.35f, 0.55f);
+    var nose = Vector3.Normalize(Vector3.TransformNormal(-Vector3.UnitZ, tilted));
+    Check(flat.Equals(Vertibird.AircraftWorld(new Vector3(1, 2, 3), 0.7f)) && nose.Y < -0.3f && Vector3.Transform(Vector3.Zero, tilted) == new Vector3(1, 2, 3),
+        $"shoot-down: a falling aircraft is drawn nose down and rolled about its own place (nose y {nose.Y:0.00})");
+    Check(Vertibird.CrashBlunt > 0 && Vertibird.CrashBlunt < 60 && Vertibird.CrashKnockOutSeconds is > 0 and <= 60,
+        $"shoot-down: the crash hurts ({Vertibird.CrashBlunt} blunt, at most to just short of a part's death) and knocks out for {Vertibird.CrashKnockOutSeconds} s");
+}
+
+void CheckSounds()
+{
+    // The table of VBFlight.pcm: contiguous, 16-bit (even byte lengths), covering the whole file, one entry per clip name.
+    var table = Sounds.Table;
+    bool contiguous = true;
+    for (int i = 1; i < table.Length; i++) contiguous &= table[i].Offset == table[i - 1].Offset + table[i - 1].Length;
+    Check(table.Length == Enum.GetValues<Sfx>().Length && table.Length == 33 && contiguous && table[0].Offset == 0
+          && (long)table[^1].Offset + table[^1].Length == Sounds.FileSize && table.All(t => t.Length % 2 == 0),
+        $"sounds: 33 clips end to end, 16-bit, covering {Sounds.FileSize} bytes");
+
+    // Playing: a clip played once ends in silence; a loop wraps round.
+    var once = new Sounds.ClipStream([16384, -16384, 8192], false);
+    var buf = new float[6];
+    once.Read(buf);
+    var loop = new Sounds.ClipStream([16384, -16384, 8192], true);
+    var buf2 = new float[5];
+    loop.Read(buf2);
+    Check(Near(buf[0], 0.5f) && Near(buf[1], -0.5f) && Near(buf[2], 0.25f) && buf[3] == 0 && buf[5] == 0 && Near(buf2[3], 0.5f) && Near(buf2[4], -0.5f),
+        "sounds: a clip plays once then falls silent; a loop goes round");
+
+    short[] ramp = [.. Enumerable.Range(0, 100).Select(i => (short)(i * 100))];
+    var seamless = Sounds.Loop(ramp, 10);
+    Check(seamless.Length == 90 && seamless[0] == ramp[10] && Math.Abs(seamless[^1] - ramp[9]) <= 10,
+        $"sounds: a loop's end is blended into its start (length {seamless.Length}, last {seamless[^1]} before first {seamless[0]})");
+
+    if (originalFolder is not { } folder || !File.Exists(Path.Combine(folder, Sounds.FileName)))
+    {
+        Check(false, $"sounds: {Sounds.FileName} not found in the original's folder");
+        return;
+    }
+
+    var file = new FileInfo(Path.Combine(folder, Sounds.FileName));
+    Check(file.Length == Sounds.FileSize, $"sounds: the original's {Sounds.FileName} is {file.Length} bytes, as the table was made for");
+    using var stream = file.OpenRead();
+    var report = new List<string>();
+    bool heard = true;
+    foreach (var clip in Sounds.Used)
+    {
+        var samples = Sounds.Read(stream, clip);
+        double rms = Math.Sqrt(samples.Average(x => (double)x * x)) / 32768;
+        // Mono, not two channels interleaved: neighbouring samples are closer than samples two apart.
+        double lag1 = 0, lag2 = 0;
+        for (int i = 2; i < samples.Length; i++)
+        {
+            lag1 += Math.Abs(samples[i] - samples[i - 1]);
+            lag2 += Math.Abs(samples[i] - samples[i - 2]);
+        }
+
+        heard &= rms > 0.005 && lag1 < lag2;
+        report.Add($"{clip} {samples.Length / (double)Sounds.Rate:0.0}s rms {rms:0.000}");
+    }
+
+    Check(heard, $"sounds: the {Sounds.Used.Length} clips the port plays are sound, mono ({string.Join(", ", report)})");
+}
+
+void CheckLasers()
+{
+    Check(LaserFx.IsLaser(".\\mods\\FO4Commonwealth\\character\\meshes\\nora\\LaserPulse.mesh") && LaserFx.IsLaser("x/laserpulse.MESH")
+          && !LaserFx.IsLaser(".\\data\\items\\weapons\\crossbow bolt.mesh") && !LaserFx.IsLaser(null) && !LaserFx.IsLaser(""),
+        "lasers: the original's LaserPulse bolt is a laser's, a crossbow bolt is not");
+    Check(LaserFx.MaxBeams is > 0 and < 64 && LaserFx.Beam.Seconds is > 0 and <= 5 && LaserFx.Beam.Colour.X <= 4 && LaserFx.Beam.Width > 0,
+        $"lasers: {LaserFx.MaxBeams} beams at most (Meitou keeps 64 trails for all mods), each point fading in {LaserFx.Beam.Seconds} s");
+}
+
+static bool Near(float a, float b) => Math.Abs(a - b) < 1e-5f;
+
+static bool Near1(float a, float b) => Math.Abs(a - b) < 0.02f;
+
+static byte[] Bytes(FweMeitouSystem system)
+{
+    var stream = new MemoryStream();
+    system.Write(stream);
+    return stream.ToArray();
+}
+
+static string Describe(MethodBase method)
+{
+    var parameters = method.GetParameters().Select(p => $"{p.ParameterType.Name} {p.Name}");
+    return $"found {method.DeclaringType?.FullName}.{method.Name}({string.Join(", ", parameters)})";
+}
+
+static Assembly? FromGame(string gameDir, string name)
+{
+    string file = Path.Combine(gameDir, new AssemblyName(name).Name + ".dll");
+    return File.Exists(file) ? Assembly.LoadFrom(file) : null;
+}
+
+
+/// <summary>
+/// Ground for the landing-site checks: its height, where it is walkable, where it is not read yet.
+/// </summary>
+sealed class FakeGround(Func<float, float, float> height, Func<float, float, bool> walkable, Func<float, float, bool> awaits) : Meitou.Simulation.IWalkability
+{
+    public float GroundHeight(float x, float z) => height(x, z);
+
+    public bool IsWalkable(float x, float z) => walkable(x, z) && height(x, z) > 100;
+
+    public Meitou.Simulation.PathResult FindPath(Vector3 from, Vector3 to) => throw new NotSupportedException();
+
+    public bool AwaitsMesh(float x, float z) => awaits(x, z);
+}

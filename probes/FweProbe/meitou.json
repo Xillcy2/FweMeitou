@@ -1,0 +1,8 @@
+{
+  "id": "FweProbe",
+  "apiVersion": 10,
+  "version": "0.0.1",
+  "gameVersion": ">=0.32.0",
+  "assemblies": ["FweProbe.dll"],
+  "entry": "FweProbe.FweProbeMod"
+}
