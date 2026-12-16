@@ -21,7 +21,7 @@
     <Version>0.1.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <GameDir Condition="'$(GameDir)' == '' and '$(MEITOU_GAME_DIR)' != ''">$(MEITOU_GAME_DIR)</GameDir>
-    <GameDir Condition="'$(GameDir)' == ''">$(LOCALAPPDATA)\Meitou\versions\0.32.0</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">$(LOCALAPPDATA)\Meitou\versions\0.33.0</GameDir>
     <!-- The check program's folder and every bin/obj/dist are not part of the mod: a check's bin holds COPIES of game DLLs, and MSBuild would
          otherwise offer them as references ahead of GameDir (a build after a game update then compiles against the old game). -->
     <DefaultItemExcludes>$(DefaultItemExcludes);FweMeitouCheck/**;probes/**;tools/**;**/bin/**;**/obj/**;**/dist/**</DefaultItemExcludes>
@@ -58,6 +58,8 @@
       <MeitouDistFile Include="$(TargetPath);$(MSBuildProjectDirectory)\meitou.json" />
       <MeitouDistFile Include="$(MSBuildProjectDirectory)\$(AssemblyName).mod" Condition="Exists('$(MSBuildProjectDirectory)\$(AssemblyName).mod')" />
       <MeitouDistFile Include="$(MSBuildProjectDirectory)\README.txt" Condition="Exists('$(MSBuildProjectDirectory)\README.txt')" />
+      <!-- Read only by Power Armor Framework (dausthekaus), when installed: the suits' torsos open its module grid. -->
+      <MeitouDistFile Include="$(MSBuildProjectDirectory)\powerarmor.json" Condition="Exists('$(MSBuildProjectDirectory)\powerarmor.json')" />
     </ItemGroup>
     <Copy SourceFiles="@(MeitouDistFile)" DestinationFolder="$(MeitouDistDir)" SkipUnchangedFiles="true" />
     <Warning Condition="!Exists('$(MSBuildProjectDirectory)\$(AssemblyName).mod')"

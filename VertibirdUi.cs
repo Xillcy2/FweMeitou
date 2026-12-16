@@ -40,6 +40,7 @@ internal sealed class VertibirdUi(ModContext context) : IUiExtension
     public void Register(UiRegistration registration)
     {
         registration.AddMenuVerbs(Rows);
+        registration.AddCharacterMenuVerbs(FlareRows);
         registration.AddMapInput(MapInput);
         registration.AddMapMarkers(Markers);
     }
@@ -47,6 +48,23 @@ internal sealed class VertibirdUi(ModContext context) : IUiExtension
     // -------------------------------------------------------------------------------------------------------------------------------------------
     // Menu, panel, picking
     // -------------------------------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A character's right-click menu (in the scene or on its portrait): "Fire a green flare" on a character of the player's that carries the
+    /// signal pistol and a flare (1.1). Uses a flare as the inventory's right click does; told why not while a Vertibird is on its way.
+    /// </summary>
+    static IEnumerable<UiMenuVerb> FlareRows(UiMenuContext ctx)
+    {
+        var vertibird = FweMeitouSystem.Current?.Vertibird;
+        if (vertibird is null || !vertibird.FlareHolders.Contains(ctx.Target.Id)) return [];
+
+        var user = ctx.Target.Id;
+        var phase = vertibird.View.Phase;
+        if (phase is not (VbPhase.None or VbPhase.Departing or VbPhase.Wrecked))
+            return [new UiMenuVerb("Fire a green flare (a Vertibird is already on its way)", static () => { }) { Unavailable = true }];
+
+        return [new UiMenuVerb("Fire a green flare (call the Vertibird)", () => ctx.Enqueue(new VbFlare(user) { Tick = ctx.Tick + 1 }))];
+    }
 
     /// <summary>
     /// The aircraft's right-click menu: board the selected characters, let everyone out, choose or clear the drop-off, fly there, send it away.

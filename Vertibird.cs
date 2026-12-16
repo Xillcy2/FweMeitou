@@ -506,6 +506,41 @@ internal sealed class Vertibird(FweMeitouSystem owner)
     }
 
     /// <summary>
+    /// The player's characters who carry the signal pistol and a green flare (anywhere in their inventory or backpack): the window thread's menu
+    /// offers them "Fire a green flare" (1.1: the pistol's description sends the player to the holder's right-click menu, which had no such row).
+    /// Replaced whole every half second.
+    /// </summary>
+    internal volatile IReadOnlySet<CharacterId> FlareHolders = new HashSet<CharacterId>();
+
+    void FindFlareHolders(World world)
+    {
+        if (!On)
+        {
+            if (FlareHolders.Count > 0) FlareHolders = new HashSet<CharacterId>();
+            return;
+        }
+
+        HashSet<CharacterId>? holders = null;
+        var table = world.Characters;
+        for (int slot = 0; slot < table.HighWater; slot++)
+        {
+            if (table.Cold(slot) is not { IsPlayer: true, DiedTick: < 0, Inventory: { } inventory }) continue;
+
+            bool pistol = false, flare = false;
+            foreach (var item in inventory.All())
+            {
+                pistol |= item.Record == RecordIds.SignalPistol;
+                flare |= item.Record == RecordIds.Flare;
+                if (pistol && flare) break;
+            }
+
+            if (pistol && flare) (holders ??= []).Add(table.IdOf(slot));
+        }
+
+        if (holders is null ? FlareHolders.Count > 0 : !holders.SetEquals(FlareHolders)) FlareHolders = holders ?? new HashSet<CharacterId>();
+    }
+
+    /// <summary>
     /// The console's flare: the same use as the inventory's right click, on the first green flare the character carries.
     /// </summary>
     void FlareTest(World world, CharacterId user)
@@ -531,6 +566,7 @@ internal sealed class Vertibird(FweMeitouSystem owner)
     /// </summary>
     internal void Tick(World world)
     {
+        if (world.Tick % 15 == 0) FindFlareHolders(world);
         if (!On)
         {
             if (_wasOn && _phase != VbPhase.None) ShutDown(world, "switched off");

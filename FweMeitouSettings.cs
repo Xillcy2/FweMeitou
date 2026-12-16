@@ -45,6 +45,24 @@ public sealed class FweMeitouSettings
     public bool Piloting { get; set; } = true;
 
     /// <summary>
+    /// A driven suit's powered idle (1.1).
+    /// </summary>
+    [Setting("Power armour powered idle", Hint = "A suit with a pilot inside stands powered up (the pilot's head turns inside the helmet) instead of in the empty frame's slumped pose.")]
+    public bool PoweredIdle { get; set; } = true;
+
+    /// <summary>
+    /// A driven suit's rated top speed (1.1).
+    /// </summary>
+    [Setting("Power armour rated speed", Hint = "A driven suit runs no faster than its frame's rated pace (about 9 mph), in a fight too, as in the original. Off: it runs as fast as its athletics allow.")]
+    public bool RatedSpeed { get; set; } = true;
+
+    /// <summary>
+    /// The suits' Fallout gun poses (1.1).
+    /// </summary>
+    [Setting("Power armour gun poses", Hint = "A suit with its gun out holds it as in Fallout 4 (the original's own rifle clips): aiming, firing, reloading and running with it, instead of the melee swing the suit's skeleton has under Kenshi's aiming clip.")]
+    public bool GunPoses { get; set; } = true;
+
+    /// <summary>
     /// The fusion core's drain.
     /// </summary>
     [Setting("Fusion cores run down", Hint = "A driven suit uses its fusion core while it walks or fights (a full core: ten game days). Without a charged core it only walks. Off: cores never run down (a suit still needs one).")]
@@ -65,7 +83,7 @@ public sealed class FweMeitouSettings
     /// <summary>
     /// The Vertibird. Off by hand in meitou.user.json: "modSettings": { "FweMeitou": { "Vertibird": "false" } }.
     /// </summary>
-    [Setting("Vertibird", Hint = "A green flare (right-click it in the inventory; the signal pistol must be carried) calls a Vertibird that flies your squad to a drop-off you pick on the map. Off: no Vertibird, flares do nothing.")]
+    [Setting("Vertibird", Hint = "A green flare (right-click the holder of the signal pistol, or its portrait, and choose Fire a green flare; or right-click a flare in the inventory) calls a Vertibird that flies your squad to a drop-off you pick on the map. Off: no Vertibird, flares do nothing.")]
     public bool Vertibird { get; set; } = true;
 
     /// <summary>
@@ -104,7 +122,7 @@ public sealed class FweMeitouSettings
     internal Options ToOptions() => new()
     {
         Enabled = Enabled, StartKit = StartKit, GroupRecruit = GroupRecruit, ArmourQuality = ArmourQuality, ClothingFit = ClothingFit,
-        Piloting = Piloting, CoreDrain = CoreDrain, NoStagger = NoStagger, Unblockable = Unblockable, Vertibird = Vertibird,
+        Piloting = Piloting, PoweredIdle = PoweredIdle, RatedSpeed = RatedSpeed, GunPoses = GunPoses, CoreDrain = CoreDrain, NoStagger = NoStagger, Unblockable = Unblockable, Vertibird = Vertibird,
         VertibirdDoorGun = VertibirdDoorGun, VertibirdCamera = VertibirdCamera, VertibirdShootDown = VertibirdShootDown, LaserBeams = LaserBeams,
         Sounds = Sounds,
     };
@@ -126,6 +144,9 @@ internal sealed record Options
     public bool ArmourQuality { get; init; } = true;
     public bool ClothingFit { get; init; } = true;
     public bool Piloting { get; init; } = true;
+    public bool PoweredIdle { get; init; } = true;
+    public bool RatedSpeed { get; init; } = true;
+    public bool GunPoses { get; init; } = true;
     public bool CoreDrain { get; init; } = true;
     public bool NoStagger { get; init; } = true;
     public bool Unblockable { get; init; } = true;
@@ -140,7 +161,7 @@ internal sealed record Options
     /// One line for the log.
     /// </summary>
     internal string Describe() => !Enabled ? "off"
-        : $"on (start kit {OnOff(StartKit)}, whole patrol {OnOff(GroupRecruit)}, armour values {OnOff(ArmourQuality)}, clothing fit {OnOff(ClothingFit)}, piloting {OnOff(Piloting)}, "
+        : $"on (start kit {OnOff(StartKit)}, whole patrol {OnOff(GroupRecruit)}, armour values {OnOff(ArmourQuality)}, clothing fit {OnOff(ClothingFit)}, piloting {OnOff(Piloting)} (powered idle {OnOff(PoweredIdle)}, rated speed {OnOff(RatedSpeed)}, gun poses {OnOff(GunPoses)}), "
           + $"core drain {OnOff(CoreDrain)}, no stagger {OnOff(NoStagger)}, unblockable {OnOff(Unblockable)}, vertibird {OnOff(Vertibird)} "
           + $"(door gun {OnOff(VertibirdDoorGun)}, camera {OnOff(VertibirdCamera)}, shot down {OnOff(VertibirdShootDown)}), laser beams {OnOff(LaserBeams)}, "
           + $"sounds {OnOff(Sounds)})";

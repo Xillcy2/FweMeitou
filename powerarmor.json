@@ -1,0 +1,97 @@
+{
+  "formatVersion": 1,
+  "armours": [
+    {
+      "id": "fwe-raider",
+      "name": "Raider power armour",
+      "torso": "5100151-PowerArmorKenshi.mod",
+      "gridWidth": 4,
+      "gridHeight": 4,
+      "energyCapacity": 3,
+      "pieceEnergy": {
+        "5100150-PowerArmorKenshi.mod": 1,
+        "5100152-PowerArmorKenshi.mod": 1,
+        "5100154-PowerArmorKenshi.mod": 1
+      }
+    },
+    {
+      "id": "fwe-t45",
+      "name": "T-45 power armour",
+      "torso": "5100013-PowerArmorKenshi.mod",
+      "gridWidth": 4,
+      "gridHeight": 5,
+      "energyCapacity": 4,
+      "pieceEnergy": {
+        "5100012-PowerArmorKenshi.mod": 1,
+        "5100015-PowerArmorKenshi.mod": 1,
+        "5100014-PowerArmorKenshi.mod": 2
+      }
+    },
+    {
+      "id": "fwe-t51b",
+      "name": "T-51b power armour",
+      "torso": "5100111-PowerArmorKenshi.mod",
+      "gridWidth": 5,
+      "gridHeight": 5,
+      "energyCapacity": 4,
+      "pieceEnergy": {
+        "5100110-PowerArmorKenshi.mod": 1,
+        "5100112-PowerArmorKenshi.mod": 1,
+        "5100114-PowerArmorKenshi.mod": 2
+      }
+    },
+    {
+      "id": "fwe-t60",
+      "name": "T-60 power armour",
+      "torso": "5100121-PowerArmorKenshi.mod",
+      "gridWidth": 5,
+      "gridHeight": 6,
+      "energyCapacity": 5,
+      "pieceEnergy": {
+        "5100120-PowerArmorKenshi.mod": 1,
+        "5100122-PowerArmorKenshi.mod": 2,
+        "5100124-PowerArmorKenshi.mod": 2
+      }
+    },
+    {
+      "id": "fwe-x01",
+      "name": "X-01 power armour",
+      "torso": "5100131-PowerArmorKenshi.mod",
+      "gridWidth": 6,
+      "gridHeight": 6,
+      "energyCapacity": 6,
+      "pieceEnergy": {
+        "5100130-PowerArmorKenshi.mod": 2,
+        "5100132-PowerArmorKenshi.mod": 2,
+        "5100134-PowerArmorKenshi.mod": 2
+      }
+    },
+    {
+      "id": "fwe-hellfire",
+      "name": "Hellfire power armour",
+      "torso": "5100161-PowerArmorKenshi.mod",
+      "gridWidth": 6,
+      "gridHeight": 6,
+      "energyCapacity": 6,
+      "pieceEnergy": {
+        "5100160-PowerArmorKenshi.mod": 2,
+        "5100162-PowerArmorKenshi.mod": 2,
+        "5100164-PowerArmorKenshi.mod": 2
+      }
+    },
+    {
+      "id": "fwe-x02",
+      "name": "X-02 power armour",
+      "torso": "5100141-PowerArmorKenshi.mod",
+      "gridWidth": 7,
+      "gridHeight": 6,
+      "energyCapacity": 7,
+      "pieceEnergy": {
+        "5100140-PowerArmorKenshi.mod": 2,
+        "5100142-PowerArmorKenshi.mod": 2,
+        "5100144-PowerArmorKenshi.mod": 2
+      }
+    }
+  ],
+  "modules": []
+}

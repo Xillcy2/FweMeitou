@@ -79,7 +79,17 @@ internal sealed record SuitLamp(CharacterId Suit, bool On) : SimCommand;
 /// One suit of the player's power armour in the window thread's view (menu rows, headlamps).
 /// </summary>
 internal sealed record SuitInfo(SuitPhase Phase, string Name, string PilotName, bool Lamp, bool Powered, CharacterId Paired, string PairedName,
-    bool PairedFree, string Detail = "");
+    bool PairedFree, string Detail = "")
+{
+    /// <summary>The gun the suit fights with (a CROSSBOW string id; empty: none) and whether it fires in bursts (the poses' fire clip).</summary>
+    internal string Gun { get; init; } = "";
+
+    /// <summary>Whether the gun fires in bursts (a magazine of 100 or more: the minigun, the gatling laser).</summary>
+    internal bool AutoGun { get; init; }
+
+    /// <summary>The ANIMATION record name of the gun's reload (the layer a reload plays), or empty.</summary>
+    internal string ReloadAnim { get; init; } = "";
+}
 
 /// <summary>
 /// What the window thread reads (published by the tick thread, replaced whole).
@@ -143,6 +153,12 @@ internal sealed class Piloting(FweMeitouSystem owner)
     internal const string EmptyClip = "FweMeitou PA empty", EnterClip = "FweMeitou PA enter", ExitClip = "FweMeitou PA exit";
 
     /// <summary>
+    /// A driven suit standing at ease (1.1): the original's powered idle, the pilot's head turning inside (t45_runtime_occupied_left, 6.7 s). The
+    /// race's own idles are all the empty frame's powered-down pose, which a driven suit showed until 1.1 (tester report, 2026-12-16).
+    /// </summary>
+    internal const string OccupiedClip = "FweMeitou PA occupied";
+
+    /// <summary>
     /// The pilot's own clips (the original's, in the Fallout races' animation file): climbing in (8.4 s, as long as the suit's enter clip) and
     /// out (3.5 s).
     /// </summary>
@@ -169,6 +185,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
         (ExitClip, "3855613-FweMeitou.mod", "t45_runtime_exit", false),
         (PilotEnterClip, "3855616-FweMeitou.mod", "t45_runtime_driver_enter", false),
         (PilotExitClip, "3855617-FweMeitou.mod", "t45_runtime_driver_exit", false),
+        (OccupiedClip, "3855618-FweMeitou.mod", "t45_runtime_occupied_left", true),
     ];
 
     const int TicksPerSecond = 30;
@@ -260,7 +277,13 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// <summary>
     /// The status effects (registered at Initialize): the pilot's protections, and two states a suit shows on the HUD's State line.
     /// </summary>
-    internal static StatusEffect? PilotEffect, EmptyEffect, NoCoreEffect;
+    internal static StatusEffect? PilotEffect, EmptyEffect, NoCoreEffect, RatedEffect;
+
+    /// <summary>
+    /// A driven suit's top speed (units a second): the original's rated run, the speed its run clip's feet move at (measured over
+    /// t45_runtime_run: 43 to 44; its walk clip, 15.9, matches the race's walk speed of 16.07). About 10 mph on the HUD.
+    /// </summary>
+    internal const float RatedRun = 44;
 
     /// <summary>
     /// What the data phase did (the clips), for the log.
@@ -415,6 +438,13 @@ internal sealed class Piloting(FweMeitouSystem owner)
         {
             Description = "Nobody is inside: it cannot move or fight. Select a character, right-click the suit and choose Enter power armour.",
             Tone = StatusEffectTone.Neutral,
+            Tags = ["fwe", "power-armour"],
+        });
+        RatedEffect = c.AddStatusEffect(new StatusEffect("fwe.suit.rated", "Power armour: rated speed")
+        {
+            Description = "The frame's servos run no faster than its rated pace (about 10 mph), in a fight too. Off in the mod's settings.",
+            Tone = StatusEffectTone.Neutral,
+            Terms = [new(ModifierTarget.Of(BodyNumber.RunSpeed), ModifierOp.Set, RatedRun)],
             Tags = ["fwe", "power-armour"],
         });
         NoCoreEffect = c.AddStatusEffect(new StatusEffect("fwe.suit.nocore", "No fusion core")
@@ -850,7 +880,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
 
             byCharacter.TryGetValue(id, out var s);
             var phase = s?.Phase ?? SuitPhase.Empty;
-            Apply(world, population, cold, id, s, phase);
+            Apply(world, population, cold, id, s, phase, (CharacterTask)table.Next[slot].Task is CharacterTask.Idle or CharacterTask.Follow
+                                                           or CharacterTask.GoTo or CharacterTask.Wander);
             var role = phase switch
             {
                 SuitPhase.Inside => Role.Driven | (s!.Powered ? Role.None : Role.NoCore),
@@ -870,7 +901,12 @@ internal sealed class Piloting(FweMeitouSystem owner)
             pairs.TryGetValue(id, out var paired);
             suits[id] = new SuitInfo(phase, cold.Name, s is null ? "" : table.NameOf(s.PilotId), s?.Lamp == true, s?.Powered == true,
                 paired, paired.IsNone ? "" : table.NameOf(paired), !paired.IsNone && free.ContainsKey(paired) || IsFreeLater(world, paired, busy),
-                Detail(world, cold, s) + $", facing {(table.Next[slot].Yaw * 180 / MathF.PI % 360 + 360) % 360:0}");
+                Detail(world, cold, s) + Gun(world, id, cold) + $", facing {(table.Next[slot].Yaw * 180 / MathF.PI % 360 + 360) % 360:0}")
+            {
+                Gun = cold.Fighter?.Crossbow?.Data.StringId ?? "",
+                AutoGun = cold.Fighter?.Crossbow?.Data is { } bow && bow.NumShots >= GunPose.AutoShots,
+                ReloadAnim = ReloadName(world, cold),
+            };
         }
 
         foreach (var s in _suits.Values)
@@ -892,7 +928,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// <summary>
     /// The rules for one of the player's suits by its phase.
     /// </summary>
-    void Apply(World world, PopulationData? population, CharacterCold cold, CharacterId id, Suit? s, SuitPhase phase)
+    void Apply(World world, PopulationData? population, CharacterCold cold, CharacterId id, Suit? s, SuitPhase phase, bool idleTask)
     {
         bool standing = cold.Medical is not { Incapacitated: true };
         // A hold of the port's left on a suit it is not holding now (a load in the middle of a climb) is let go.
@@ -905,6 +941,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
                 cold.Stats?.Modifiers.RemoveAll(ModifierKey);
                 Effect(world, id, cold, EmptyEffect, true);
                 Effect(world, id, cold, NoCoreEffect, false);
+                Effect(world, id, cold, RatedEffect, false);
                 Bar(cold, phase == SuitPhase.Approach && s is not null ? $"Waiting for {world.Characters.NameOf(s.PilotId)}" : null, 0);
                 break;
             case SuitPhase.Entering:
@@ -916,7 +953,9 @@ internal sealed class Piloting(FweMeitouSystem owner)
             case SuitPhase.Inside:
             {
                 var driven = s!;
-                Clip(cold, null);
+                // Standing at ease out of a fight: the powered idle (the animation plays it only while the suit stands still and swings nothing).
+                bool atEase = standing && idleTask && !cold.InCombat && cold.Gunning is null && Options.Current.PoweredIdle;
+                Clip(cold, atEase ? new ModClip(OccupiedClip, long.MaxValue) : null);
                 Bar(cold, null, 0);
                 Effect(world, id, cold, EmptyEffect, false);
                 Skills(world, cold, driven);
@@ -924,6 +963,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
                 if (driven.Powered) cold.SpeedCaps.Remove(CapKey);
                 else cold.SpeedCaps.Set(CapKey, WalkCap);
                 Effect(world, id, cold, NoCoreEffect, !driven.Powered);
+                Effect(world, id, cold, RatedEffect, driven.Powered && Options.Current.RatedSpeed);
                 break;
             }
             case SuitPhase.Exiting:
@@ -931,6 +971,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
                 Clip(cold, standing ? new ModClip(ExitClip, s!.Since + ExitTicks) : null);
                 cold.Stats?.Modifiers.RemoveAll(ModifierKey);
                 Effect(world, id, cold, NoCoreEffect, false);
+                Effect(world, id, cold, RatedEffect, false);
                 Bar(cold, "Getting out", Math.Clamp((world.Tick - s!.Since) / (float)ExitTicks, 0, 1));
                 break;
         }
@@ -1191,6 +1232,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
             cold.Stats?.Modifiers.RemoveAll(ModifierKey);
             Effect(world, id, cold, EmptyEffect, false);
             Effect(world, id, cold, NoCoreEffect, false);
+            Effect(world, id, cold, RatedEffect, false);
         }
 
         FweMeitouMod.Context?.Log("piloting off: every pilot out, the suits' rules taken off");
@@ -1288,6 +1330,33 @@ internal sealed class Piloting(FweMeitouSystem owner)
 
         return text;
     }
+
+    /// <summary>
+    /// The suit's gun for <c>fwe suits</c> (a test aid): the crossbow the fight would use, what is drawn, the ranged controller's state, the
+    /// ammunition carried and the threats it senses.
+    /// </summary>
+    static string Gun(World world, CharacterId id, CharacterCold cold)
+    {
+        if (cold.Fighter?.Crossbow is not { } x)
+            return cold.Inventory is { } kit
+                ? ", no gun in the fighter; carried: " + string.Join(" ", kit.Items.Where(i => i.Section != "main")
+                    .Select(i => $"{i.Record}:{i.Type}@{i.Section}")) + $"; fighter weapon {cold.Fighter?.Weapon?.Data.StringId}"
+                : ", no inventory";
+        var state = world.SystemOf<CombatSystem>()?.StateOf(id) ?? default;
+        int ammo = cold.Inventory?.Items.Where(i => i.Record == x.Data.AmmoId).Sum(i => i.Quantity) ?? -1;
+        int threats = world.Characters.TryResolveNext(id, out int slot) && CharacterFacts.Senses(world, slot) is { } senses ? senses.Threats.Count : -1;
+        return $", gun {x.Data.StringId} ({(x.AtBack ? "back" : "hip")}), drawn {cold.DrawnWeapon}, ranged mode {cold.RangedCombatMode}, "
+               + $"controller {(state.Ranged ? "on" : "off")} state {state.RangedState} dry {state.Dry} loaded {state.Loaded} tech {state.AttackTech}, "
+               + $"arms {cold.Medical?.BothArmsWork}, ammo {ammo}, threats {threats}";
+    }
+
+    /// <summary>
+    /// The ANIMATION record name a suit's gun reloads with (its crossbow's <c>reload anim</c>; the layer the reload plays), or empty.
+    /// </summary>
+    static string ReloadName(World world, CharacterCold cold) =>
+        cold.Fighter?.Crossbow?.Data.ReloadAnimId is { Length: > 0 } id && world.SystemOf<PopulationSystem>()?.Data?.Db.Find(id) is { } anim
+            ? anim.Name
+            : "";
 
     static ItemInstance? Belt(Inventory inventory) =>
         inventory.Items.Find(i => i.Record == RecordIds.FusionCore && i.Section == "belt" && i.Charges > 0.0001f);
@@ -1464,7 +1533,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// </summary>
     static void Clip(CharacterCold cold, ModClip? clip)
     {
-        if (cold.ModClip is { } now && now.Name is not (EmptyClip or EnterClip or ExitClip)) return;
+        if (cold.ModClip is { } now && now.Name is not (EmptyClip or EnterClip or ExitClip or OccupiedClip)) return;
         if (cold.ModClip != clip) cold.ModClip = clip;
     }
 

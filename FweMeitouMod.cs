@@ -81,6 +81,10 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
         {
             c.AddUi(new PilotingUi());
             c.AddFrame(frame => PilotingUi.Frame(frame, c));
+            // The suits' Fallout gun poses and the headlamp's lens (display only; Meitou 0.33's pose modifiers).
+            c.AddPoseModifier(new GunPose());
+            c.AddPoseModifier(new LensTracker());
+            c.AddFrame(GunPose.Frame);
             on.Add("power armour piloting" + (Piloting.CoreOk ? "" : " (fusion core record missing: suits never need one)"));
         }
         else off.Add("power armour piloting (suit records missing)");
@@ -122,15 +126,20 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
             try
             {
                 c.Harmony.Patch(hook.Find()!, hook.Prefix, hook.Postfix);
-                if (hook.Name == "armour quality")
+                switch (hook.Name)
                 {
-                    s_armourPatched = true;
-                    on.Add($"{hook.Name} ({ArmourQuality.Table.Count - ArmourQuality.Skip.Count} records)");
-                }
-                else
-                {
-                    s_clothingPatched = true;
-                    on.Add($"{hook.Name} ({Clothing.Table.Count} refits)");
+                    case "armour quality":
+                        s_armourPatched = true;
+                        on.Add($"{hook.Name} ({ArmourQuality.Table.Count - ArmourQuality.Skip.Count} records)");
+                        break;
+                    case "clothing fit":
+                        s_clothingPatched = true;
+                        on.Add($"{hook.Name} ({Clothing.Table.Count} refits)");
+                        break;
+                    default:
+                        s_suitLookPatched.Add(hook.Name);
+                        on.Add(hook.Name);
+                        break;
                 }
             }
             catch (Exception e)
@@ -156,6 +165,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
     }
 
     static bool s_armourPatched;
+    static readonly HashSet<string> s_suitLookPatched = [];
     static bool s_clothingPatched;
     static bool s_clothingRecords;
     static bool s_originalLoaded;
@@ -166,6 +176,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
     static void UpdateArmour()
     {
         ArmourQuality.On = s_armourPatched && s_originalLoaded && Options.Current.Enabled && Options.Current.ArmourQuality;
+        SuitLook.On = s_suitLookPatched.Count > 0 && s_originalLoaded && Options.Current.Enabled;
         Clothing.On = s_clothingPatched && s_clothingRecords && Options.Current.Enabled && Options.Current.ClothingFit;
     }
 
@@ -257,7 +268,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
 
     static string Console(IReadOnlyList<string> args) => (args.Count > 0 ? args[0] : "status") switch
     {
-        "status" => Status() + $"; armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
+        "status" => Status() + $"; {GunPose.Status()}; {PilotingUi.LampStatus()}; suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
         "check" => RecordCheck.Last?.Describe() ?? "no record check ran",
         "original" => Original.Folder is { } f ? $"{f} ({Original.Why})" : $"not found: {Original.Why}",
         var other => $"unknown: {other} (fwe status | check | original | suits | enter [now] | exit [now] | lamp on|off | vb ...)",

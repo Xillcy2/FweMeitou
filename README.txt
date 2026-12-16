@@ -8,7 +8,7 @@ and the port reads the original's model, skeleton and sound files from its Works
 It is not made or endorsed by ReinOufer. The original's own texts (item names, dialogue) are in Chinese; this
 mod's own texts are in English.
 
-Needs the newest Meitou (built and tested on Meitou 0.32.0).
+Needs the newest Meitou (built and tested on Meitou 0.33.0).
 
 
 WHAT IT DOES
@@ -42,10 +42,20 @@ Power armour:
   suit only walks and does not fight.
 - The pilot comes out when the suit is destroyed, and is pulled out when knocked out.
 - A driven suit's steps sound like power armour (the original's own footstep sounds).
+- A driven suit stands powered up when idle (the original's own clip: the pilot's head turns inside the
+  helmet), and runs no faster than its frame's rated pace (about 9 mph).
+- A suit with its gun out holds it as in Fallout 4, with the original's rifle clips: ready, single and
+  automatic fire, reload, running with it. (Kenshi's aiming clip in the suits' skeleton is a melee swing: the
+  gun stayed on the back and the suit "uppercut" when firing.)
+- The fusion core shows in the round port on the suit's back while it is in the belt slot.
+- The headlamp's lens glows and throws a faint beam; at night it lights the ground ahead.
+- The suits stay suits in the new game's character editor: they are left out of it (the editor could only
+  show a suit as a person, and confirming made it one).
 
 The Vertibird:
-- Right-click a green flare in the inventory of a character who carries the signal pistol (equipped or in the
-  bags): the flare goes up and a Vertibird flies in and lands near it, a little way off. One flare is used.
+- Right-click the character who carries the signal pistol and a green flare (in the world or their portrait)
+  and choose "Fire a green flare (call the Vertibird)", or right-click the flare in their inventory: the flare
+  goes up and a Vertibird flies in and lands near it, a little way off. One flare is used.
 - Select your people, right-click the Vertibird and choose Board: they walk to its right door and take their
   places. Six sit on jump seats, the first one aboard works the minigun at the left door, and two places are
   for power armour (a suit boards with its pilot inside it; an empty suit cannot).
@@ -87,6 +97,9 @@ SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
   Fallout clothing fit                   Refitted clothes on the Fallout characters. (On)
   Power armour piloting                  Suits need a pilot (off: they act on their own, as without this mod).
                                          (On)
+  Power armour powered idle              A driven suit stands powered up. (On)
+  Power armour rated speed               A driven suit runs no faster than about 9 mph. (On)
+  Power armour gun poses                 A suit holds its gun as in Fallout 4. (On)
   Fusion cores run down                  Off: cores never run down (a suit still needs one). (On)
   Power armour is not staggered          (On)
   Power armour blows cannot be blocked   (On)
@@ -137,12 +150,16 @@ GOOD TO KNOW
     plays);
   - the laser guns' own shot sound (it is inside the original's plugin, not a file the port can read): they
     keep the crossbow sound the original's data gives them.
+- With Power Armor Framework (by dausthekaus) installed, the seven suits' chest pieces open its module grid
+  (Inventory > MODULES on the suit): Raider 4 x 4, T-45 4 x 5, T-51b 5 x 5, T-60 5 x 6, X-01 and Hellfire 6 x 6,
+  X-02 7 x 6, with power from the chest (3 to 7) and the helmet, arms and legs (1 or 2 each). The port only
+  lists the suits for it (powerarmor.json); without the framework the file is not read.
 - The Vertibird differs from the original: passengers sit on the game's own chair clip (the original's cabin
   clips come out wrong in Meitou) and there is no pilot drawn in the cockpit.
 
 
 REQUIREMENTS AND INSTALL
 ------------------------
-The newest Meitou (built and tested on 0.32.0) and "Fallout: Wasteland Expedition" (Workshop 3855662295) enabled
+The newest Meitou (built and tested on 0.33.0) and "Fallout: Wasteland Expedition" (Workshop 3855662295) enabled
 above this mod. Put the FweMeitou folder in Kenshi\mods and enable Wasteland Expedition Port in the Meitou
 launcher (code mods go last in the list).

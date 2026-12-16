@@ -25,6 +25,12 @@ internal static class Hooks
             Postfix: new HarmonyMethod(typeof(ArmourQuality), nameof(ArmourQuality.Postfix))),
         new("clothing fit", "Meitou.Data.Characters.CharacterAppearance.AddWorn(GameRecord item, bool female, ...)", Clothing.Target,
             Postfix: new HarmonyMethod(typeof(Clothing), nameof(Clothing.Postfix))),
+        new("fusion core shown", "Meitou.Data.Characters.CharacterAppearance.Build(GameDatabase, string, string, CharacterOptions?)", SuitLook.AddWornTarget,
+            Postfix: new HarmonyMethod(typeof(SuitLook), nameof(SuitLook.CorePostfix))),
+        new("suits keep their frame", "Meitou.Simulation.Editing.CharacterEditing.Apply(World, PopulationData, EditCharacter)", SuitLook.ApplyTarget,
+            Prefix: new HarmonyMethod(typeof(SuitLook), nameof(SuitLook.EditPrefix))),
+        new("suits left out of the start's editor", "Meitou.Game.Editor.CharacterEditorPanel.OpenEditor(EditKind, IReadOnlyList<CharacterId>, CharacterId, bool, bool)",
+            SuitLook.OpenEditorTarget, Prefix: new HarmonyMethod(typeof(SuitLook), nameof(SuitLook.OpenEditorPrefix))),
     ];
 
     /// <summary>

@@ -30,6 +30,8 @@ if (mode is "all" or "ids") CheckIds();
 if (mode is "all" or "clothing") CheckClothing();
 if (mode is "all" or "piloting") CheckPiloting();
 if (mode is "all" or "climb") CheckClimb();
+if (mode is "all" or "suits") CheckSuitPoses();
+if (mode is "all" or "paf") CheckPowerArmorPack();
 if (mode is "all" or "vertibird") CheckVertibird();
 if (mode is "all" or "shootdown") CheckShootDown();
 if (mode is "all" or "sounds") CheckSounds();
@@ -266,6 +268,100 @@ void CheckClimb()
               && outStart.Length() < 0.5f && Vector3.Distance(outEnd, inStart) < 0.5f,
             $"climb: {file}: climbing in starts {inStart.Length():0.#} units from the suit's place and ends on it; climbing out goes back");
     }
+}
+
+void CheckSuitPoses()
+{
+    // 1.1 (tester report 2026-12-16): the suits' clips the port plays are in both suit skeletons, and the grip turn points a held gun ahead with
+    // its grip down in the rifle clip (the original's hands point holds it barrel up: the "uppercut").
+    if (originalFolder is not { } folder || !Directory.Exists(folder))
+    {
+        Check(false, $"suits: the original's folder was not found ({Original.Why}; give --original=<folder>)");
+        return;
+    }
+
+    string[] clips = [GunPose.ReadyClip, GunPose.FireSingleClip, GunPose.FireAutoClip, GunPose.ReloadClip, "t45_runtime_occupied_left"];
+    Meitou.Data.Ogre.OgreSkeleton? actions = null;
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+    {
+        string path = Path.Combine(folder, "character", "meshes", file, file + ".skeleton");
+        if (!File.Exists(path))
+        {
+            Check(false, $"suits: {file}.skeleton not found in the original's folder");
+            continue;
+        }
+        var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(path));
+        actions ??= skel;
+        var missing = clips.Where(c => skel.Animations.All(a => a.Name != c)).ToList();
+        Check(missing.Count == 0, $"suits: {file}.skeleton has the clips the port plays ({(missing.Count == 0 ? string.Join(", ", clips) : "missing " + string.Join(", ", missing))})");
+    }
+
+    string phs = Path.Combine(folder, "character", "meshes", "pa_modules", "pa_melee.phs");
+    if (actions is null || !File.Exists(phs))
+    {
+        Check(false, "suits: the suit skeleton or pa_melee.phs is missing: the grip is not checked");
+        return;
+    }
+
+    var hands = Meitou.Data.Characters.PhysicsAttachmentFile.ReadFile(phs).Actors.FirstOrDefault(a => a.Name == "hands");
+    var clip = actions.Animations.FirstOrDefault(a => a.Name == GunPose.ReadyClip);
+    if (hands is null || hands.Points.Count == 0 || clip is null || actions.Bones.FirstOrDefault(b => b.Name == "tag_righthand") is not { } hand)
+    {
+        Check(false, "suits: no hands point, ready clip or tag_righthand: the grip is not checked");
+        return;
+    }
+
+    // The hand bone's model rotation at the clip's first key (Ogre: local = bind * key, model = parent * local).
+    Quaternion Model(Meitou.Data.Ogre.OgreBone bone)
+    {
+        var key = clip.Tracks.FirstOrDefault(t => t.Bone == bone.Handle && t.KeyFrames.Count > 0)?.KeyFrames[0].Rotation ?? Quaternion.Identity;
+        var local = bone.Orientation * key;
+        return bone.Parent is { } p && actions.Bones.FirstOrDefault(b => b.Handle == p) is { } parent ? Model(parent) * local : local;
+    }
+
+    var (_, held) = hands.Offset(hands.Points[0]);
+    var gun = Quaternion.Normalize(Model(hand) * GunPose.GripTurn * held);
+    var (ahead, down) = (Vector3.Transform(Vector3.UnitY, gun), Vector3.Transform(Vector3.UnitX, gun));
+    Check(ahead.Z > 0.95f && down.Y < -0.9f,
+        $"suits: in {GunPose.ReadyClip} the grip turn holds a gun barrel ahead ({ahead.X:0.00} {ahead.Y:0.00} {ahead.Z:0.00}) and grip down ({down.Y:0.00})");
+    var raw = Vector3.Transform(Vector3.UnitY, Quaternion.Normalize(Model(hand) * held));
+    Check(raw.Y > 0.9f, $"suits: without the turn the barrel points up ({raw.Y:0.00}): the turn is still needed");
+}
+
+void CheckPowerArmorPack()
+{
+    // 1.1: the pack for Power Armor Framework (powerarmor.json beside FweMeitou.mod), held to the framework's own load rules (formatVersion 1; a
+    // torso is a body ARMOUR record, slot 5, each once; a piece's power is from another ARMOUR record, 1 to 1000; grids 1..8; power 0..1000;
+    // strength 0..100) against the original's records: one bad entry and the framework rejects the whole file.
+    string pack = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "powerarmor.json");
+    if (!File.Exists(pack) || originalFolder is not { } folder || !File.Exists(Path.Combine(folder, "FO4Commonwealth.mod")))
+    {
+        Check(false, "paf: powerarmor.json or the original's FO4Commonwealth.mod not found");
+        return;
+    }
+
+    var records = Meitou.Data.Fcs.FcsReader.ReadFile(Path.Combine(folder, "FO4Commonwealth.mod")).Records
+        .GroupBy(r => r.StringId).ToDictionary(g => g.Key, g => g.Last());
+    int? Slot(string id) => records.TryGetValue(id, out var r) && r.RecordType == Meitou.Data.Fcs.FcsRecordType.Armour
+        ? (r.Ints.TryGetValue("slot", out int v) ? v : 0) : null;
+
+    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(pack));
+    var root = doc.RootElement;
+    var armours = root.GetProperty("armours").EnumerateArray().ToList();
+    var torsos = armours.Select(a => a.GetProperty("torso").GetString()!).ToList();
+    var problems = new List<string>();
+    if (root.GetProperty("formatVersion").GetInt32() != 1 || root.GetProperty("modules").GetArrayLength() != 0) problems.Add("format");
+    foreach (var a in armours)
+    {
+        string torso = a.GetProperty("torso").GetString()!;
+        if (Slot(torso) != 5) problems.Add($"{torso} is not a body armour record");
+        if (a.GetProperty("gridWidth").GetInt32() is < 1 or > 8 || a.GetProperty("gridHeight").GetInt32() is < 1 or > 8
+            || a.GetProperty("energyCapacity").GetInt32() is < 0 or > 1000) problems.Add($"{torso}: grid or power out of range");
+        foreach (var piece in a.GetProperty("pieceEnergy").EnumerateObject())
+            if (Slot(piece.Name) is null or 5 || piece.Value.GetInt32() is < 1 or > 1000) problems.Add($"{piece.Name}: not an armour piece");
+    }
+    Check(armours.Count == 7 && torsos.Distinct().Count() == 7 && problems.Count == 0,
+        $"paf: the pack registers the seven suits' torsos with their helmets, arms and legs ({(problems.Count == 0 ? "all records found" : string.Join("; ", problems))})");
 }
 
 void CheckVertibird()
