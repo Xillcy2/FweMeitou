@@ -48,7 +48,10 @@ Power armour:
   helmet), and runs no faster than its frame's rated pace (about 9 mph).
 - A suit with its gun out holds it as in Fallout 4, with the original's rifle clips: ready, single and
   automatic fire, reload, running with it. (Kenshi's aiming clip in the suits' skeleton is a melee swing: the
-  gun stayed on the back and the suit "uppercut" when firing.)
+  gun stayed on the back and the suit "uppercut" when firing.) A shot or a reload moves only the arms and upper
+  body; the hips and legs stay steady.
+- Out of combat a driven suit keeps its gun lowered in its hands (standing: Fallout 4's relaxed rifle idle)
+  instead of on its back, as in the original.
 - The fusion core shows in the round port on the suit's back while it is in the belt slot (the original's own
   place for it).
 - The headlamp sits in the lens of each helmet (the original's place for each of the seven helmets: T-45,
@@ -110,6 +113,7 @@ SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
   Power armour powered idle              A driven suit stands powered up. (On)
   Power armour rated speed               A driven suit runs no faster than about 9 mph. (On)
   Power armour gun poses                 A suit holds its gun as in Fallout 4. (On)
+  Power armour gun in hands              Out of combat a suit holds its gun lowered, not on its back. (On)
   Fusion cores run down                  Off: cores never run down (a suit still needs one). (On)
   Power armour is not staggered          (On)
   Power armour blows cannot be blocked   (On)
@@ -159,6 +163,8 @@ GOOD TO KNOW
   - the Fallout dodges and the rifle-butt strike (Meitou does not let a mod change which clip a technique
     plays);
   - the gatling laser's spinning barrels and its own firing poses (not yet: it fires as the rifle does).
+  - the 10mm pistol and the assault rifle are plain Kenshi guns here: the original's own code held them, aimed
+    them and drew their effects, and its pistol poses are not in its files, so a pistol is held as a rifle.
 - With Power Armor Framework (by dausthekaus) installed, the seven suits' chest pieces open its module grid
   (Inventory > MODULES on the suit): Raider 4 x 4, T-45 4 x 5, T-51b 5 x 5, T-60 5 x 6, X-01 and Hellfire 6 x 6,
   X-02 7 x 6, with power from the chest (3 to 7) and the helmet, arms and legs (1 or 2 each). The port only

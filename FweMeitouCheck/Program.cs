@@ -37,6 +37,11 @@ if (mode is "all" or "shootdown") CheckShootDown();
 if (mode is "all" or "sounds") CheckSounds();
 if (mode is "all" or "lasers") CheckLasers();
 if (mode is "all" or "fixes12") CheckFixes12();
+if (mode is "clipprobe") ProbeClips();
+if (mode is "handprobe") ProbeHands();
+if (mode is "gunprobe") ProbeGuns();
+if (mode is "meshprobe") ProbeMeshes();
+if (mode is "skelprobe") ProbeSkeletons();
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures;
@@ -283,7 +288,7 @@ void CheckSuitPoses()
         return;
     }
 
-    string[] clips = [GunPose.ReadyClip, GunPose.FireSingleClip, GunPose.FireAutoClip, GunPose.ReloadClip, "t45_runtime_occupied_left"];
+    string[] clips = [GunPose.ReadyClip, GunPose.FireSingleClip, GunPose.FireAutoClip, GunPose.ReloadClip, GunPose.RelaxedIdleClip, GunPose.RelaxedHoldClip, "t45_runtime_occupied_left"];
     Meitou.Data.Ogre.OgreSkeleton? actions = null;
     foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
     {
@@ -732,6 +737,98 @@ static Assembly? FromGame(string gameDir, string name)
 /// <summary>
 /// Ground for the landing-site checks: its height, where it is walkable, where it is not read yet.
 /// </summary>
+// Probe: hand/weapon bones and the hands point (session 7).
+void ProbeHands()
+{
+    string folder = originalFolder!;
+    var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton")));
+    foreach (var b in skel.Bones.Where(b => b.Name.Contains("eapon", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("tag", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("Hand") || b.Name.Contains("Gun") || b.Name.Contains("Camera")))
+        Console.WriteLine($"bone {b.Name}#{b.Handle} parent {(b.Parent is { } pp ? skel.Bones.First(x => x.Handle == pp).Name : "-")} pos ({b.Position.X:0.000} {b.Position.Y:0.000} {b.Position.Z:0.000})");
+    foreach (var phsName in Directory.GetFiles(Path.Combine(folder, "character", "meshes", "pa_modules"), "*.phs"))
+    {
+        var f = Meitou.Data.Characters.PhysicsAttachmentFile.ReadFile(phsName);
+        foreach (var a in f.Actors)
+            foreach (var pt in a.Points)
+            {
+                var (pos, rot) = a.Offset(pt);
+                Console.WriteLine($"phs {Path.GetFileName(phsName)} actor {a.Name} bone {pt} pos ({pos.X:0.000} {pos.Y:0.000} {pos.Z:0.000}) rot {rot}");
+            }
+    }
+}
+
+// Probe: the original's gun records (session 7).
+void ProbeGuns()
+{
+    var f = Meitou.Data.Fcs.FcsReader.ReadFile(Path.Combine(originalFolder!, "FO4Commonwealth.mod"));
+    var want = args.Where(a => a.StartsWith("--like=", StringComparison.Ordinal)).Select(a => a[7..]).ToArray();
+    foreach (var r in f.Records.Where(r => (args.Contains("--crossbows") && r.RecordType.ToString() == "Crossbow") || want.Any(w => (r.Name ?? "").Contains(w, StringComparison.OrdinalIgnoreCase) || (r.StringId ?? "").Contains(w, StringComparison.OrdinalIgnoreCase))))
+    {
+        Console.WriteLine($"== {r.StringId} {r.RecordType} \"{r.Name}\"");
+        foreach (var kv in r.Strings) if (kv.Value.Length > 0) Console.WriteLine($"   s {kv.Key} = {kv.Value[..Math.Min(80, kv.Value.Length)]}");
+        foreach (var kv in r.Filenames) if (kv.Value.Length > 0) Console.WriteLine($"   f {kv.Key} = {kv.Value}");
+        foreach (var kv in r.Ints) Console.WriteLine($"   i {kv.Key} = {kv.Value}");
+        foreach (var kv in r.Floats) Console.WriteLine($"   x {kv.Key} = {kv.Value}");
+        foreach (var kv in r.Bools) Console.WriteLine($"   b {kv.Key} = {kv.Value}");
+        foreach (var kv in r.References) Console.WriteLine($"   r {kv.Key} -> {string.Join(", ", kv.Value.Select(x => x.ToString()))}");
+    }
+}
+
+// Probe: gun mesh bounds (session 7).
+void ProbeMeshes()
+{
+    foreach (var rel in args.Where(a => a.StartsWith("--mesh=", StringComparison.Ordinal)).Select(a => a[7..]))
+    {
+        string path = Path.Combine(originalFolder!, rel.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(path)) { Console.WriteLine($"{rel}: missing"); continue; }
+        var m = Meitou.Data.Ogre.OgreMeshReader.Read(File.ReadAllBytes(path));
+        Console.WriteLine($"{rel}: bounds {m.Bounds}; skeleton '{m.SkeletonName}'; submeshes {m.SubMeshes.Count}");
+    }
+}
+
+// Probe: clip names of any skeleton under character/meshes matching a filter (session 7).
+void ProbeSkeletons()
+{
+    string filter = args.FirstOrDefault(a => a.StartsWith("--clip=", StringComparison.Ordinal))?[7..] ?? "";
+    foreach (var path in Directory.GetFiles(Path.Combine(originalFolder!, "character"), "*.skeleton", SearchOption.AllDirectories))
+    {
+        try
+        {
+            var sk = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(path));
+            var hits = sk.Animations.Where(a => a.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).Select(a => a.Name).ToList();
+            Console.WriteLine($"{Path.GetFileName(path)}: {sk.Animations.Count} clips, {hits.Count} match: {string.Join(" ", hits.Take(40))}");
+        }
+        catch (Exception e) { Console.WriteLine($"{Path.GetFileName(path)}: {e.GetType().Name}"); }
+    }
+}
+
+// Probe (not a check): how far each clip moves the root, pelvis and spine bones from its first key, and the clip names (session 7).
+void ProbeClips()
+{
+    string folder = originalFolder!;
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+    {
+        var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", file, file + ".skeleton")));
+        Console.WriteLine($"== {file}: {skel.Animations.Count} clips");
+        Console.WriteLine("clips: " + string.Join(" | ", skel.Animations.Select(a => a.Name + "(" + a.Length.ToString("0.00") + ")")));
+        var bones = skel.Bones.Where(b => b.Parent is null || b.Name.Contains("Pelvis") || b.Name is "Bip01" or "Bip01 Spine" or "Bip01 Spine1" or "Bip01 Spine2" or "COM" or "Root").ToList();
+        Console.WriteLine("bones probed: " + string.Join(", ", bones.Select(b => b.Name + "#" + b.Handle + (b.Parent is null ? "(root)" : ""))));
+        foreach (var a in skel.Animations.Where(a => a.Name.StartsWith("pa_rifle", StringComparison.Ordinal) || a.Name.Contains("idle", StringComparison.OrdinalIgnoreCase)))
+        {
+            var parts = new List<string>();
+            foreach (var b in bones)
+            {
+                var t = a.Tracks.FirstOrDefault(x => x.Bone == b.Handle && x.KeyFrames.Count > 0);
+                if (t is null) continue;
+                var k0 = t.KeyFrames[0];
+                float dp = t.KeyFrames.Max(k => Vector3.Distance(k.Translation, k0.Translation));
+                float dr = t.KeyFrames.Max(k => 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(Quaternion.Normalize(k.Rotation), Quaternion.Normalize(k0.Rotation)))))) * 180 / MathF.PI;
+                parts.Add($"{b.Name}: move {dp:0.000} turn {dr:0.0}deg at0 ({k0.Translation.X:0.00} {k0.Translation.Y:0.00} {k0.Translation.Z:0.00})");
+            }
+            Console.WriteLine($"  {a.Name} ({a.Length:0.00}s): " + string.Join("; ", parts));
+        }
+    }
+}
+
 sealed class FakeGround(Func<float, float, float> height, Func<float, float, bool> walkable, Func<float, float, bool> awaits) : Meitou.Simulation.IWalkability
 {
     public float GroundHeight(float x, float z) => height(x, z);
@@ -742,3 +839,4 @@ sealed class FakeGround(Func<float, float, float> height, Func<float, float, boo
 
     public bool AwaitsMesh(float x, float z) => awaits(x, z);
 }
+

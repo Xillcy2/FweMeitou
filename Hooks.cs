@@ -33,6 +33,8 @@ internal static class Hooks
             SuitLook.OpenEditorTarget, Prefix: new HarmonyMethod(typeof(SuitLook), nameof(SuitLook.OpenEditorPrefix))),
         new("laser shots without the crossbow sound", "Meitou.Game.Audio.CharacterAudio.PlayCombatSound(CharacterSounds, in SoundEvent, Vector3)",
             LaserSound.ShotSoundTarget, Prefix: new HarmonyMethod(typeof(LaserSound), nameof(LaserSound.ShotSoundPrefix))),
+        new("suits hold their gun out of combat", "Meitou.Game.Host.WorldSync.CharacterFeed.Drawn(CharacterSnapshot, ...)", GunPose.DrawnTarget,
+            Postfix: new HarmonyMethod(typeof(GunPose), nameof(GunPose.DrawnPostfix))),
     ];
 
     /// <summary>

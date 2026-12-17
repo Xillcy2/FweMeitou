@@ -63,6 +63,12 @@ public sealed class FweMeitouSettings
     public bool GunPoses { get; set; } = true;
 
     /// <summary>
+    /// The suits keep their gun in their hands out of combat (1.3).
+    /// </summary>
+    [Setting("Power armour gun in hands", Hint = "Out of combat a driven suit holds its gun lowered in its hands and stands in Fallout 4's relaxed rifle idle, as in the original. Off: Kenshi puts the gun on its back.")]
+    public bool GunInHands { get; set; } = true;
+
+    /// <summary>
     /// The fusion core's drain.
     /// </summary>
     [Setting("Fusion cores run down", Hint = "A driven suit uses its fusion core while it walks or fights (a full core: ten game days). Without a charged core it only walks. Off: cores never run down (a suit still needs one).")]
@@ -122,7 +128,7 @@ public sealed class FweMeitouSettings
     internal Options ToOptions() => new()
     {
         Enabled = Enabled, StartKit = StartKit, GroupRecruit = GroupRecruit, ArmourQuality = ArmourQuality, ClothingFit = ClothingFit,
-        Piloting = Piloting, PoweredIdle = PoweredIdle, RatedSpeed = RatedSpeed, GunPoses = GunPoses, CoreDrain = CoreDrain, NoStagger = NoStagger, Unblockable = Unblockable, Vertibird = Vertibird,
+        Piloting = Piloting, PoweredIdle = PoweredIdle, RatedSpeed = RatedSpeed, GunPoses = GunPoses, GunInHands = GunInHands, CoreDrain = CoreDrain, NoStagger = NoStagger, Unblockable = Unblockable, Vertibird = Vertibird,
         VertibirdDoorGun = VertibirdDoorGun, VertibirdCamera = VertibirdCamera, VertibirdShootDown = VertibirdShootDown, LaserBeams = LaserBeams,
         Sounds = Sounds,
     };
@@ -147,6 +153,7 @@ internal sealed record Options
     public bool PoweredIdle { get; init; } = true;
     public bool RatedSpeed { get; init; } = true;
     public bool GunPoses { get; init; } = true;
+    public bool GunInHands { get; init; } = true;
     public bool CoreDrain { get; init; } = true;
     public bool NoStagger { get; init; } = true;
     public bool Unblockable { get; init; } = true;
@@ -161,7 +168,7 @@ internal sealed record Options
     /// One line for the log.
     /// </summary>
     internal string Describe() => !Enabled ? "off"
-        : $"on (start kit {OnOff(StartKit)}, whole patrol {OnOff(GroupRecruit)}, armour values {OnOff(ArmourQuality)}, clothing fit {OnOff(ClothingFit)}, piloting {OnOff(Piloting)} (powered idle {OnOff(PoweredIdle)}, rated speed {OnOff(RatedSpeed)}, gun poses {OnOff(GunPoses)}), "
+        : $"on (start kit {OnOff(StartKit)}, whole patrol {OnOff(GroupRecruit)}, armour values {OnOff(ArmourQuality)}, clothing fit {OnOff(ClothingFit)}, piloting {OnOff(Piloting)} (powered idle {OnOff(PoweredIdle)}, rated speed {OnOff(RatedSpeed)}, gun poses {OnOff(GunPoses)}, gun in hands {OnOff(GunInHands)}), "
           + $"core drain {OnOff(CoreDrain)}, no stagger {OnOff(NoStagger)}, unblockable {OnOff(Unblockable)}, vertibird {OnOff(Vertibird)} "
           + $"(door gun {OnOff(VertibirdDoorGun)}, camera {OnOff(VertibirdCamera)}, shot down {OnOff(VertibirdShootDown)}), laser beams {OnOff(LaserBeams)}, "
           + $"sounds {OnOff(Sounds)})";

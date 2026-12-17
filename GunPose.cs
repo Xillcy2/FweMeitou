@@ -36,6 +36,23 @@ internal sealed class GunPose : IPoseModifier
         FireAutoClip = "pa_rifle_WPNFireAutoReady", ReloadClip = "pa_rifle_Laser_WPNReload";
 
     /// <summary>
+    /// 1.3: out of combat a driven suit keeps its gun in its hands (as the original did): standing, the original's relaxed rifle idle; moving,
+    /// the upper body holds the relaxed pose (the last frame of the ready-to-relaxed clip) over the game's legs.
+    /// </summary>
+    internal const string RelaxedIdleClip = "pa_rifle_PoseA_Idle1", RelaxedHoldClip = "pa_rifle_WPNIdleReady_to_Relaxed";
+
+    /// <summary>
+    /// The driven suits whose gun the renderer draws in the hands although the game has it put away (set by <see cref="Frame"/>, replaced whole;
+    /// read by <see cref="DrawnPostfix"/> on the host's thread).
+    /// </summary>
+    internal static volatile IReadOnlySet<CharacterId> HeldOut = new HashSet<CharacterId>();
+
+    /// <summary>
+    /// Below this speed (units a second) a suit counts as standing.
+    /// </summary>
+    const float StandSpeed = 1.5f;
+
+    /// <summary>
     /// The Meitou aiming record and the suits' clip under it.
     /// </summary>
     const string AimRecord = "aimH", AimClip = "aimshoot";
@@ -51,6 +68,7 @@ internal sealed class GunPose : IPoseModifier
         Aim,
         Fire,
         Reload,
+        Relaxed,
     }
 
     /// <summary>
@@ -64,7 +82,7 @@ internal sealed class GunPose : IPoseModifier
     /// <summary>
     /// The host thread's memory of each suit: shots loaded at the last frame, the last shot, the pose kind and since when, since when the gun is out.
     /// </summary>
-    static readonly Dictionary<CharacterId, (int Shots, double Fired, Kind Kind, double Since, double Begin)> s_track = [];
+    static readonly Dictionary<CharacterId, (int Shots, double Fired, Kind Kind, double Since, double Begin, Vector3 At, double Seen, float Speed)> s_track = [];
 
     /// <summary>
     /// Each rig's upper body (Bip01 Spine and every bone under it), by handle; null where the rig has no spine (nothing is posed then).
@@ -108,20 +126,46 @@ internal sealed class GunPose : IPoseModifier
         {
             if (!s_states.IsEmpty) s_states.Clear();
             s_track.Clear();
+            if (HeldOut.Count > 0) HeldOut = new HashSet<CharacterId>();
             return;
         }
 
         double now = Now;
-        HashSet<CharacterId>? seen = null;
+        HashSet<CharacterId>? seen = null, heldOut = null;
         foreach (var c in frame.Snapshot.Characters)
         {
-            if (!c.RangedDrawn || !view.Suits.TryGetValue(c.Id, out var suit) || suit.Phase != SuitPhase.Inside || suit.Gun.Length == 0) continue;
+            if (!view.Suits.TryGetValue(c.Id, out var suit) || suit.Phase != SuitPhase.Inside || suit.Gun.Length == 0) continue;
 
             (seen ??= []).Add(c.Id);
             bool known = s_track.TryGetValue(c.Id, out var t);
-            if (!known) t = (c.CrossbowShots, -1, Kind.Ready, now, now);
+            if (!known) t = (c.CrossbowShots, -1, Kind.Ready, now, now, c.Position, now, 0);
             if (known && c.CrossbowShots < t.Shots) t.Fired = now;
             t.Shots = c.CrossbowShots;
+            if (now - t.Seen > 0.05)
+            {
+                // Speed over the last few frames (the snapshot moves at the simulation's rate, so not every frame).
+                float moved = Vector3.Distance(new Vector3(c.Position.X, 0, c.Position.Z), new Vector3(t.At.X, 0, t.At.Z));
+                t.Speed = moved / (float)(now - t.Seen);
+                (t.At, t.Seen) = (c.Position, now);
+            }
+
+            if (!c.RangedDrawn)
+            {
+                // Put away by the game: shown in the hands, relaxed (the original's suits never carry a gun on the back).
+                if (!Options.Current.GunInHands) { s_states.TryRemove(c.Id, out _); s_track[c.Id] = t; continue; }
+                (heldOut ??= []).Add(c.Id);
+                bool standing = t.Speed < StandSpeed;
+                if (t.Kind != Kind.Relaxed) (t.Since, t.Begin) = (now, now);
+                t.Kind = Kind.Relaxed;
+                t.Fired = -1;
+                s_track[c.Id] = t;
+                var relaxed = standing
+                    ? new State(Kind.Relaxed, RelaxedIdleClip, t.Since, true, null, true, t.Begin)
+                    : new State(Kind.Relaxed, RelaxedHoldClip, t.Since, false, 1f, false, t.Begin);
+                if (!s_states.TryGetValue(c.Id, out var wasRelaxed) || wasRelaxed != relaxed) s_states[c.Id] = relaxed;
+                continue;
+            }
+            if (t.Kind == Kind.Relaxed) t.Begin = now - FadeSeconds * 0.5;
 
             bool aiming = false;
             float? reloadShare = null;
@@ -157,11 +201,30 @@ internal sealed class GunPose : IPoseModifier
             if (!s_states.TryGetValue(c.Id, out var was) || was != state) s_states[c.Id] = state;
         }
 
+        if (!Same(HeldOut, heldOut)) HeldOut = heldOut is null ? new HashSet<CharacterId>() : heldOut;
         foreach (var id in s_states.Keys)
             if (seen is null || !seen.Contains(id)) s_states.TryRemove(id, out _);
         if (s_track.Count > (seen?.Count ?? 0))
             foreach (var id in s_track.Keys.ToList())
                 if (seen is null || !seen.Contains(id)) s_track.Remove(id);
+    }
+
+    static bool Same(IReadOnlySet<CharacterId> a, HashSet<CharacterId>? b) => b is null ? a.Count == 0 : a.Count == b.Count && b.All(a.Contains);
+
+    /// <summary>
+    /// <c>Meitou.Game.Host.WorldSync.CharacterFeed.Drawn(...)</c> (private; builds what the renderer draws of a character), or null.
+    /// </summary>
+    internal static System.Reflection.MethodBase? DrawnTarget() =>
+        HarmonyLib.AccessTools.TypeByName("Meitou.Game.Host.WorldSync.CharacterFeed") is { } feed ? HarmonyLib.AccessTools.Method(feed, "Drawn") : null;
+
+    /// <summary>
+    /// Draws a driven suit's put-away gun in its hands (display only: the game still has it put away). Harmony matches <c>c</c> by name.
+    /// </summary>
+    internal static void DrawnPostfix(CharacterSnapshot c, ref Meitou.Game.Rendering.Frame.CharacterInstance __result)
+    {
+        var held = HeldOut;
+        if (held.Count == 0 || c.RangedDrawn || !held.Contains(c.Id)) return;
+        __result = __result with { WeaponDrawn = true, RangedDrawn = true };
     }
 
     /// <summary>
@@ -198,12 +261,24 @@ internal sealed class GunPose : IPoseModifier
             : (float)Math.Min(now - state.Start, length - 0.001);
         if (time < 0) time = 0;
 
+        // 1.3: a shot or a reload moves the hips (Bip01: 2.5 deg a shot, 8 deg in the reload) and, with no foot placement here, every bone under
+        // them: the whole suit jolted with each shot (tester report 2026-12-16). Below the spine the steady ready pose holds; the shot plays above.
+        LayerDef? steady = state.WholeBody && state.Kind is Kind.Fire or Kind.Reload ? rig.Layer(null, ReadyClip) : null;
+        bool[]? upper = steady is null ? null : s_upper.GetValue(rig, UpperBody);
+        if (upper is null) steady = null;
+
         var one = t_layer ??= new ActiveLayer[1];
         one[0] = new ActiveLayer(layer, time, 1);
         var scratch = rig.Rent();
+        var still = steady is null ? null : rig.Rent();
         try
         {
             scratch.PoseDerived(null, one);
+            if (still is not null)
+            {
+                one[0] = new ActiveLayer(steady!, (float)((now - state.Begin) % Math.Max(steady!.Clip.Length, 0.001f)), 1);
+                still.PoseDerived(null, one);
+            }
             var pose = new BonePose(rig.BoneCount)
             {
                 Weight = (float)Math.Clamp((now - state.Begin) / FadeSeconds, 0, 1),
@@ -212,8 +287,9 @@ internal sealed class GunPose : IPoseModifier
             {
                 if (mask is not null && !mask[h]) continue;
                 pose.Set[h] = true;
-                pose.Rotation[h] = scratch.DerivedRotation[h];
-                if (rig.Parent[h] < 0) pose.Position[h] = scratch.DerivedPosition[h];
+                var from = still is not null && !upper![h] ? still : scratch;
+                pose.Rotation[h] = from.DerivedRotation[h];
+                if (rig.Parent[h] < 0) pose.Position[h] = from.DerivedPosition[h];
             }
 
             int hand = s_hand.GetValue(rig, r => new StrongBox<int>(r.Handle("tag_righthand") ?? -1)).Value;
@@ -226,6 +302,7 @@ internal sealed class GunPose : IPoseModifier
         {
             one[0] = default;
             rig.Return(scratch);
+            if (still is not null) rig.Return(still);
         }
     }
 
