@@ -246,9 +246,9 @@ internal sealed class Piloting(FweMeitouSystem owner)
     internal const double ChargesPerHour = 500.0 / 240.0;
 
     /// <summary>
-    /// A suit without a core walks: the power armour races' walk speed (16.07).
+    /// A suit without a core walks: its heavy walk (<see cref="RatedWalk"/>; before 1.3.2 the power armour races' own walk speed, 16.07).
     /// </summary>
-    internal const float WalkCap = 16f;
+    internal const float WalkCap = RatedWalk;
 
     /// <summary>
     /// Keys of the mod's caps and stat modifiers on a suit.
@@ -285,10 +285,18 @@ internal sealed class Piloting(FweMeitouSystem owner)
     internal static StatusEffect? PilotEffect, EmptyEffect, NoCoreEffect, RatedEffect;
 
     /// <summary>
-    /// A driven suit's top speed (units a second): the original's rated run, the speed its run clip's feet move at (measured over
-    /// t45_runtime_run: 43 to 44; its walk clip, 15.9, matches the race's walk speed of 16.07). About 10 mph on the HUD.
+    /// A driven suit's top speed (units a second). 1.1 used the original's rated run, the speed its run clip's feet move at (t45_runtime_run:
+    /// 43 to 44, about 10 mph). 1.3.2 (owner 2026-12-17: "the power armors should have slower walk speeds due to them being heavy"): 33, about
+    /// 7.5 mph, under half what a fresh Greenlander runs (70 at athletics 1, race "speed min skill"). The game advances a moving clip by the
+    /// distance moved (AnimationSystem: MoveSpeed clips by speed, synced ones by phase), so the slower suit takes slower strides, not sliding ones.
     /// </summary>
-    internal const float RatedRun = 44;
+    internal const float RatedRun = 33;
+
+    /// <summary>
+    /// A driven suit's walk (units a second; 1.3.2, the same owner ask): 11, three quarters of a person's walk (Greenlander 15). The power
+    /// armour races walk at 16.07, faster than a person; the game's walk animation switches to the run above the walk speed plus one.
+    /// </summary>
+    internal const float RatedWalk = 11;
 
     /// <summary>
     /// What the data phase did (the clips), for the log.
@@ -362,6 +370,12 @@ internal sealed class Piloting(FweMeitouSystem owner)
         /// meanwhile, and where both stand and face. Not saved (a pilot getting in or out is saved as inside).
         /// </summary>
         internal bool Climbs, SuitHeld;
+
+        /// <summary>
+        /// 1.3.1: a climber of another race than the Fallout ones: its clip is carried over to its own rig (<see cref="ClimbRetarget"/>), the
+        /// game plays nothing. Not saved.
+        /// </summary>
+        internal bool Retarget;
         internal Vector3 HoldAt;
         internal float HoldYaw;
 
@@ -445,11 +459,11 @@ internal sealed class Piloting(FweMeitouSystem owner)
             Tone = StatusEffectTone.Neutral,
             Tags = ["fwe", "power-armour"],
         });
-        RatedEffect = c.AddStatusEffect(new StatusEffect("fwe.suit.rated", "Power armour: rated speed")
+        RatedEffect = c.AddStatusEffect(new StatusEffect("fwe.suit.rated", "Power armour: heavy")
         {
-            Description = "The frame's servos run no faster than its rated pace (about 10 mph), in a fight too. Off in the mod's settings.",
+            Description = "A heavy frame: it walks slower than a person and runs no faster than about 7.5 mph, in a fight too. Off in the mod's settings.",
             Tone = StatusEffectTone.Neutral,
-            Terms = [new(ModifierTarget.Of(BodyNumber.RunSpeed), ModifierOp.Set, RatedRun)],
+            Terms = [new(ModifierTarget.Of(BodyNumber.RunSpeed), ModifierOp.Set, RatedRun), new(ModifierTarget.Of(BodyNumber.WalkSpeed), ModifierOp.Set, RatedWalk)],
             Tags = ["fwe", "power-armour"],
         });
         NoCoreEffect = c.AddStatusEffect(new StatusEffect("fwe.suit.nocore", "No fusion core")
@@ -596,6 +610,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     {
         var table = world.Characters;
         _hideNow.Clear();
+        _retargetNow.Clear();
         foreach (var s in _suits.Values)
         {
             HoldSuit(world, s, s.Climbs && (s.Phase == SuitPhase.Entering || s.Phase == SuitPhase.Exiting && !s.PilotOut));
@@ -627,6 +642,12 @@ internal sealed class Piloting(FweMeitouSystem owner)
             Place(s.PilotId, pilot, ref at, place, suit.Yaw, hidden: !outside);
         }
 
+        // The climbs carried over to another rig (ClimbRetarget), published every tick one runs (their time moves).
+        if (_retargetNow.Count > 0 || ClimbRetarget.Active.Count > 0)
+            ClimbRetarget.Active = _retargetNow.Count == 0
+                ? new Dictionary<CharacterId, (string, long, long, double)>()
+                : new Dictionary<CharacterId, (string, long, long, double)>(_retargetNow);
+
         // The pilots drawn hidden (PilotHider), published when the set changes.
         if (!_hideNow.SetEquals(_hideLast))
         {
@@ -639,6 +660,11 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// The pilots hidden this tick and the last (<see cref="PilotHider"/>).
     /// </summary>
     HashSet<CharacterId> _hideNow = [], _hideLast = [];
+
+    /// <summary>
+    /// The climbs carried over this tick (<see cref="ClimbRetarget"/>).
+    /// </summary>
+    readonly Dictionary<CharacterId, (string, long, long, double)> _retargetNow = [];
 
     /// <summary>
     /// Puts a held pilot at <paramref name="where"/> facing <paramref name="yaw"/>, drawn hidden (<see cref="PilotHider"/>) when
@@ -670,6 +696,20 @@ internal sealed class Piloting(FweMeitouSystem owner)
         bool entering = s.Phase == SuitPhase.Entering;
         long into = world.Tick - s.Since;
         bool playing = entering || into < PilotExitTicks;
+        if (s.Retarget)
+        {
+            // 1.3.1: the carried-over clip moves the drawn body from behind the suit into it and back out; the pilot stands at the suit's place
+            // meanwhile, facing as it does, and is let go behind it once the clip out is over.
+            if (pilot.ModClip is { Name: PilotEnterClip or PilotExitClip }) pilot.ModClip = null;
+            if (playing)
+            {
+                _retargetNow[s.PilotId] = (entering ? ClimbRetarget.EnterAnim : ClimbRetarget.ExitAnim, s.Since, world.Tick,
+                    System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
+                return (s.HoldAt, s.HoldYaw, false);
+            }
+            s.ClimbedOut = true;
+            return (s.HoldAt - Forward(s.HoldYaw) * ClimbBehind, s.HoldYaw, false);
+        }
         var anim = pilot.Animation;
         if (playing)
         {
@@ -780,7 +820,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// not aboard the Vertibird (whose cabin holds it) and nobody else holds it.
     /// </summary>
     bool WillClimb(World world, CharacterId pilot, CharacterId suit) =>
-        Cold(world, pilot) is { Race: { } race } && ClimbRaces.Contains(race.StringId) && !owner.Vertibird.IsAboard(suit)
+        Cold(world, pilot) is { Race: { } race } && (ClimbRaces.Contains(race.StringId) || ClimbRetarget.Donor() is not null)
+        && !owner.Vertibird.IsAboard(suit)
         && Cold(world, suit) is { } held && (held.ModHold is null || held.ModHold.By == Carrier);
 
     /// <summary>
@@ -791,6 +832,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     {
         var table = world.Characters;
         s.Climbs = WillClimb(world, s.PilotId, s.SuitId);
+        s.Retarget = s.Climbs && Cold(world, s.PilotId) is { Race: { } race } && !ClimbRaces.Contains(race.StringId);
         if (!s.Climbs) return;
 
         table.TryResolveNext(s.SuitId, out int k);
@@ -919,7 +961,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
             pairs.TryGetValue(id, out var paired);
             suits[id] = new SuitInfo(phase, cold.Name, s is null ? "" : table.NameOf(s.PilotId), s?.Lamp == true, s?.Powered == true,
                 paired, paired.IsNone ? "" : table.NameOf(paired), !paired.IsNone && free.ContainsKey(paired) || IsFreeLater(world, paired, busy),
-                Detail(world, cold, s) + Gun(world, id, cold) + $", facing {(table.Next[slot].Yaw * 180 / MathF.PI % 360 + 360) % 360:0}")
+                Detail(world, cold, s) + Gun(world, id, cold) + $", facing {(table.Next[slot].Yaw * 180 / MathF.PI % 360 + 360) % 360:0}"
+                + (cold.Race is { } race && cold.Stats is { } st ? $", walk {table.Next[slot].WalkSpeed:0.#} run {Meitou.Simulation.Bodies.Speed.RunValue(race, st):0.#}" : ""))
             {
                 Gun = cold.Fighter?.Crossbow?.Data.StringId ?? "",
                 AutoGun = cold.Fighter?.Crossbow?.Data is { } bow && bow.NumShots >= GunPose.AutoShots,
@@ -1658,6 +1701,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
             hasher.Add(s.Lamp ? 1 : 0);
             hasher.Add(s.PilotOut ? 1 : 0);
             hasher.Add(s.Climbs ? 1 : 0);
+            hasher.Add(s.Retarget ? 1 : 0);
             hasher.Add(s.HoldAt);
             hasher.Add(s.HoldYaw);
             hasher.Add(s.ClipIndex);

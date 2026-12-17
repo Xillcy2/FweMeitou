@@ -1,7 +1,7 @@
 {
   "id": "FweMeitou",
   "apiVersion": 10,
-  "version": "1.3.0",
+  "version": "1.3.2",
   "gameVersion": ">=0.33.0",
   "assemblies": ["FweMeitou.dll"],
   "entry": "FweMeitou.FweMeitouMod"

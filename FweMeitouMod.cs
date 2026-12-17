@@ -82,9 +82,11 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
             c.AddUi(new PilotingUi());
             c.AddFrame(frame => PilotingUi.Frame(frame, c));
             // The suits' Fallout gun poses and the headlamp's lens (display only; Meitou 0.33's pose modifiers).
+            GunPose.Db = c.Data;
             c.AddPoseModifier(new GunPose());
             c.AddPoseModifier(new LensTracker());
             c.AddPoseModifier(new PilotHider());
+            c.AddPoseModifier(new ClimbRetarget());
             c.AddFrame(GunPose.Frame);
             on.Add("power armour piloting" + (Piloting.CoreOk ? "" : " (fusion core record missing: suits never need one)"));
         }
@@ -156,7 +158,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
         UpdateArmour();
 
         c.AddDebugCommand("Wasteland Expedition Port: status", _ => Status());
-        c.AddConsoleCommand("fwe", "fwe [status|check|original|suits|enter [now]|exit [now]|lamp on|off|vb ...]",
+        c.AddConsoleCommand("fwe", "fwe [status|check|original|suits|enter [now]|enter-as <pilot> <suit>|exit [now]|lamp on|off|vb ...]",
             "Wasteland Expedition Port: the port's state, its record check, the original's folder, the power armour; enter: every paired pilot gets "
             + "into their own suit; exit: every pilot gets out; lamp: every driven suit's headlamp; vb: the Vertibird "
             + "(vb [status|flare|call|board [now]|out|dropoff X Z|dropoff here|dropoff clear|fly|away|damage N])",
@@ -190,6 +192,16 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
                                        + $"; effects shown {Fx.Thrown}";
 
     /// <summary>
+    /// A character id as the console writes it (c:slot.gen), or null.
+    /// </summary>
+    static CharacterId? ParseId(string text)
+    {
+        if (!text.StartsWith("c:", StringComparison.Ordinal)) return null;
+        var parts = text[2..].Split('.');
+        return parts.Length == 2 && int.TryParse(parts[0], out int slot) && int.TryParse(parts[1], out int gen) ? new CharacterId(slot, gen) : null;
+    }
+
+    /// <summary>
     /// The console command.
     /// </summary>
     static string Console(ConsoleCommandContext ctx)
@@ -203,6 +215,10 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
             case "enter":
                 ctx.Enqueue(new EnterPaired(now) { Tick = ctx.Tick + 1 });
                 return now ? "every free paired pilot gets into their suit now" : "every free paired pilot walks to their suit";
+            case "enter-as" when args.Count > 2 && ParseId(args[1]) is { } who && ParseId(args[2]) is { } into:
+                // Test aid (1.3.1): any person walks to a given suit and gets in (the right click's order).
+                ctx.Enqueue(new EnterSuit(who, into) { Tick = ctx.Tick + 1 });
+                return $"{args[1]} walks to {args[2]} and gets in";
             case "exit":
                 ctx.Enqueue(new ExitSuit(CharacterId.None, now) { Tick = ctx.Tick + 1 });
                 return now ? "every pilot is out" : "every pilot gets out";
@@ -211,6 +227,9 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
                 return $"headlamps {args[1]}";
             case "vb":
                 return VertibirdConsole(ctx);
+            case "trace" when args.Count > 1 && args[1] is "on" or "off":
+                GunPose.Trace = args[1] == "on";
+                return $"gun pose trace {args[1]} (lines in the log)";
             default:
                 return Console(args);
         }
@@ -270,7 +289,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
 
     static string Console(IReadOnlyList<string> args) => (args.Count > 0 ? args[0] : "status") switch
     {
-        "status" => Status() + $"; {GunPose.Status()}; {PilotingUi.LampStatus()}; pilots hidden {PilotHider.Hidden.Count} ({PilotHider.Posed} poses); suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
+        "status" => Status() + $"; {GunPose.Status()}; {ClimbRetarget.Status()}; {PilotingUi.LampStatus()}; pilots hidden {PilotHider.Hidden.Count} ({PilotHider.Posed} poses); suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
         "check" => RecordCheck.Last?.Describe() ?? "no record check ran",
         "original" => Original.Folder is { } f ? $"{f} ({Original.Why})" : $"not found: {Original.Why}",
         var other => $"unknown: {other} (fwe status | check | original | suits | enter [now] | exit [now] | lamp on|off | vb ...)",

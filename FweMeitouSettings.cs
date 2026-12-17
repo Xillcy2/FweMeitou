@@ -53,7 +53,7 @@ public sealed class FweMeitouSettings
     /// <summary>
     /// A driven suit's rated top speed (1.1).
     /// </summary>
-    [Setting("Power armour rated speed", Hint = "A driven suit runs no faster than its frame's rated pace (about 9 mph), in a fight too, as in the original. Off: it runs as fast as its athletics allow.")]
+    [Setting("Power armour heavy pace", Hint = "A driven suit is heavy: it walks slower than a person and runs no faster than about 7.5 mph, in a fight too. Off: it walks and runs as its race and athletics allow.")]
     public bool RatedSpeed { get; set; } = true;
 
     /// <summary>

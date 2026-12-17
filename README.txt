@@ -27,9 +27,10 @@ Power armour:
   attack it). Select a character, right-click the suit and choose "Enter power armour": the pilot walks to the
   suit's back and climbs in as the suit opens and closes on them (8 seconds, the original's own clips).
   "Call <name> in" calls the suit's own pilot. Right-click a driven suit to get out ("Exit power armour",
-  4 seconds: the pilot climbs out of its back) or to switch its headlamp. Pilots of the Fallout races (Nora,
-  the vault dwellers, Piper, Cait, Danse) are seen climbing; anyone else, or a suit aboard the Vertibird,
-  gets in out of sight.
+  4 seconds: the pilot climbs out of its back) or to switch its headlamp. Every pilot is seen climbing: the
+  Fallout races (Nora, the vault dwellers, Piper, Cait, Danse) with the original's clips, Kenshi's own races
+  (Greenlander, Scorchlander, Shek, Hiver, Skeleton...) with the same climb carried over to their skeleton.
+  A suit aboard the Vertibird, or a pilot whose skeleton cannot take the climb, gets in out of sight.
 - A driven suit fights with the better of its own and its pilot's skills, skill by skill (melee attack and
   defence, dodge, dexterity, the weapon skills, perception, and the work skills: first aid, robotics,
   engineering, science, labouring, smithing, farming, cooking, field medic): a good pilot makes a good suit,
@@ -45,13 +46,19 @@ Power armour:
 - The pilot comes out when the suit is destroyed, and is pulled out when knocked out.
 - A driven suit's steps sound like power armour (the original's own footstep sounds).
 - A driven suit stands powered up when idle (the original's own clip: the pilot's head turns inside the
-  helmet), and runs no faster than its frame's rated pace (about 9 mph).
+  helmet). It is heavy: it walks slower than a person and runs no faster than about 7.5 mph.
 - A suit with its gun out holds it as in Fallout 4, with the original's rifle clips: ready, single and
   automatic fire, reload, running with it. (Kenshi's aiming clip in the suits' skeleton is a melee swing: the
   gun stayed on the back and the suit "uppercut" when firing.) A shot or a reload moves only the arms and upper
-  body; the hips and legs stay steady.
+  body; the hips and legs stay steady (1.3.2: the whole suit no longer jolts and circles with each shot).
 - Out of combat a driven suit keeps its gun lowered in its hands (standing: Fallout 4's relaxed rifle idle)
-  instead of on its back, as in the original.
+  instead of on its back, as in the original. When a fight ends it lowers the gun with Fallout 4's own
+  ready-to-relaxed clip first (1.3.2). The minigun and the gatling laser are held ready at the hip instead (the
+  rifle's relaxed clips twist a heavy gun). A suit switches between its standing and walking holds when its
+  legs start or stop walking.
+- 1.3.2: every change of hold (aiming, a shot, a reload, lowering the gun, setting off, stopping) blends from
+  the pose last drawn, so the suit no longer flashes through Kenshi's own pose between two of them. The gun
+  poses follow the game clock: they pause with the game and keep pace at 2x and 3x speed.
 - The fusion core shows in the round port on the suit's back while it is in the belt slot (the original's own
   place for it).
 - The headlamp sits in the lens of each helmet (the original's place for each of the seven helmets: T-45,
@@ -111,7 +118,8 @@ SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
   Power armour piloting                  Suits need a pilot (off: they act on their own, as without this mod).
                                          (On)
   Power armour powered idle              A driven suit stands powered up. (On)
-  Power armour rated speed               A driven suit runs no faster than about 9 mph. (On)
+  Power armour heavy pace                A driven suit walks slower than a person and runs no faster than
+                                         about 7.5 mph. (On)
   Power armour gun poses                 A suit holds its gun as in Fallout 4. (On)
   Power armour gun in hands              Out of combat a suit holds its gun lowered, not on its back. (On)
   Fusion cores run down                  Off: cores never run down (a suit still needs one). (On)
@@ -162,7 +170,11 @@ GOOD TO KNOW
   - the pilot's name tag, which shows at the suit's feet;
   - the Fallout dodges and the rifle-butt strike (Meitou does not let a mod change which clip a technique
     plays);
-  - the gatling laser's spinning barrels and its own firing poses (not yet: it fires as the rifle does).
+  - the minigun's and the gatling laser's own poses and the gatling laser's spinning barrels (the original keeps
+    the heavy-gun clips inside its T45Pilot-placement.dll in its own format, not in a skeleton file; here they
+    are held and fired as the rifle is);
+  - the headlamp's lit glass: the original draws the lens with its own shader and projects a light pattern onto
+    what the beam hits; here the lens shows a glow spot and the beam is a plain light;
   - the 10mm pistol and the assault rifle are plain Kenshi guns here: the original's own code held them, aimed
     them and drew their effects, and its pistol poses are not in its files, so a pistol is held as a rifle.
 - With Power Armor Framework (by dausthekaus) installed, the seven suits' chest pieces open its module grid

@@ -35,6 +35,8 @@ internal static class Hooks
             LaserSound.ShotSoundTarget, Prefix: new HarmonyMethod(typeof(LaserSound), nameof(LaserSound.ShotSoundPrefix))),
         new("suits hold their gun out of combat", "Meitou.Game.Host.WorldSync.CharacterFeed.Drawn(CharacterSnapshot, ...)", GunPose.DrawnTarget,
             Postfix: new HarmonyMethod(typeof(GunPose), nameof(GunPose.DrawnPostfix))),
+        new("the laser rifle held higher in a suit's hands", "Meitou.Game.Rendering.Characters.CharacterContent.AttachToBone(CharacterAsset, AssetPart, CharacterAppearance, CharacterPart, SkeletonRig, LimbHide?)",
+            GunPose.AttachTarget, Postfix: new HarmonyMethod(typeof(GunPose), nameof(GunPose.AttachPostfix))),
     ];
 
     /// <summary>

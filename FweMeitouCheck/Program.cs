@@ -37,11 +37,24 @@ if (mode is "all" or "shootdown") CheckShootDown();
 if (mode is "all" or "sounds") CheckSounds();
 if (mode is "all" or "lasers") CheckLasers();
 if (mode is "all" or "fixes12") CheckFixes12();
+if (mode is "all" or "fixes131") CheckFixes131();
+if (mode is "all" or "retarget") CheckRetarget();
+if (mode is "all" or "shootpose") CheckShootPose();
+if (mode is "all" or "heavypace") CheckHeavyPace();
+if (mode is "all" or "blend") CheckBlend();
+if (mode is "all" or "hold") CheckHold();
 if (mode is "clipprobe") ProbeClips();
 if (mode is "handprobe") ProbeHands();
 if (mode is "gunprobe") ProbeGuns();
 if (mode is "meshprobe") ProbeMeshes();
 if (mode is "skelprobe") ProbeSkeletons();
+if (mode is "bonecmp") ProbeBoneCompare();
+if (mode is "cliptracks") ProbeClipTracks();
+if (mode is "shootprobe") ProbeShootClips();
+if (mode is "refprobe") ProbeRefClips();
+if (mode is "holdprobe") ProbeHolds();
+if (mode is "handsprobe") ProbeHoldPoint();
+if (mode is "gripprobe") ProbeGrips();
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures;
@@ -635,6 +648,114 @@ void CheckLasers()
         $"lasers: {LaserFx.MaxBeams} beams at most (Meitou keeps 64 trails for all mods), each point fading in {LaserFx.Beam.Seconds} s");
 }
 
+// 1.3.1 (tester report 2026-12-17): no standing/moving flicker, heavy guns held in the ready pose out of combat.
+void CheckFixes131()
+{
+    // 1.3.2: standing or moving from the game's legs. Walking: "walk lower" near 1 (its "walk upper" does not count); setting off and
+    // stopping, the walk fades in and out over a few frames and the pose switches once each way, never back and forth.
+    var walking = new[] { ("walk lower", 0.99f), ("walk upper", 0.99f), ("aimH", 0.9f), ("breathing noarms", 0.1f) };
+    var still = new[] { ("idle_stand_normal", 0.9f), ("walk upper", 0.5f), ("aimH", 0.9f) };
+    Check(GunPose.Legs(walking) is > 0.98f and < 1.0f && GunPose.Legs(still) == 0 && GunPose.Legs([("jog lower", 0.4f), ("run lower", 0.3f)]) is > 0.69f and < 0.71f,
+        "fixes132: the legs' weight counts the game's lower gait layers only");
+    bool standing = true; int flips = 0; bool was = true;
+    float[] legs = [0, 0.1f, 0.25f, 0.45f, 0.55f, 0.62f, 0.8f, 0.95f, 0.99f, 0.9f, 0.99f, 0.7f, 0.5f, 0.35f, 0.32f, 0.2f, 0.05f, 0, 0, 0.1f];
+    foreach (float w in legs)
+    {
+        standing = GunPose.Standing(standing, w);
+        if (standing != was) flips++;
+        was = standing;
+    }
+    Check(standing && flips == 2, $"fixes132: setting off and stopping switch the pose once each way ({flips} switches)");
+
+    var heavyMoving = GunPose.RelaxedState(true, false, 0, 0);
+    var heavyStill = GunPose.RelaxedState(true, true, 0, 0);
+    var rifleStill = GunPose.RelaxedState(false, true, 0, 0);
+    Check(heavyMoving.Clip == GunPose.ReadyClip && !heavyMoving.WholeBody && heavyStill.Clip == GunPose.ReadyClip && heavyStill.WholeBody,
+        "fixes131: a heavy gun out of combat is held in the ready pose (upper body moving, whole body standing)");
+    Check(rifleStill.Clip == GunPose.RelaxedIdleClip, "fixes131: a rifle out of combat keeps the relaxed idle");
+
+    // The grip turn equals the original's own rifle socket (T45Pilot-placement.dll PowerArmorRifleLocalSocket, rva 0x2e30: bind-space
+    // rotation (w 0.0741, x 0.0358, y 0.7978, z 0.5972) skinned by tag_righthand, whose bind frame is pa_melee.phs's "hands" rotation).
+    var phs = Quaternion.Normalize(new Quaternion(0.5895001f, 0.53882986f, 0.47469813f, -0.36988345f));
+    var orig = Quaternion.Normalize(new Quaternion(0.0358294f, 0.7978497f, 0.5972095f, 0.0741148f));
+    var exact = Quaternion.Conjugate(phs) * orig;
+    float angle = 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(Quaternion.Normalize(exact), GunPose.GripTurn)))) * 180 / MathF.PI;
+    Check(angle < 0.5f, $"fixes131: the grip turn is the original's rifle socket ({angle:0.00} deg apart)");
+}
+
+// 1.3.1: the climb carried over to Kenshi's own skeletons: every carried limb points where Nora's does in the clip, the hips travel.
+void CheckRetarget()
+{
+    if (originalFolder is null) { Check(false, "retarget: the original's folder (--original=)"); return; }
+    var donor = ClimbRetarget.Donor(originalFolder);
+    Check(donor is not null, $"retarget: Nora's rig and climb clips load ({ClimbRetarget.Note})");
+    if (donor is null) return;
+    // Kenshi's own skeletons: --kenshi=<the Kenshi folder>, else the Kenshi folder above the original's Workshop folder's library.
+    if (KenshiFolder() is not { } kenshiFolder) { Check(false, "retarget: Kenshi's folder (--kenshi=)"); return; }
+    string kenshi = Path.Combine(kenshiFolder, "data", "character", "meshes");
+    foreach (string skel in new[] { "male_skeleton", "female_skeleton" })
+    {
+        var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(kenshi, skel, skel + ".skeleton"))));
+        Check(ClimbRetarget.Fits(rig), $"retarget: {skel} takes the climb");
+        foreach (string clipName in new[] { ClimbRetarget.EnterAnim, ClimbRetarget.ExitAnim })
+        {
+            var layer = donor.Layer(null!, clipName)!;
+            float worst = 0; string worstAt = ""; var hips = new List<Vector3>(); bool finite = true;
+            var scratch = donor.Rent();
+            for (int step = 0; step <= 20; step++)
+            {
+                float t = layer.Clip.Length * step / 20f * 0.999f;
+                var pose = ClimbRetarget.Pose(rig, donor, layer, t);
+                scratch.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(layer, t, 1) });
+                // Forward kinematics of the carried chain on the target from the posed rotations.
+                var pos = new Dictionary<string, Vector3>(); var rot = new Dictionary<string, Quaternion>();
+                foreach (var (bone, child) in ClimbRetarget.Bones)
+                {
+                    int h = rig.Handle(bone)!.Value;
+                    rot[bone] = pose.Rotation[h];
+                    finite &= float.IsFinite(pose.Rotation[h].W);
+                    int ph = rig.Parent[h];
+                    string? pn = ph >= 0 ? rig.ByHandle[ph]?.Name : null;
+                    if (pn is not null && pos.ContainsKey(pn))
+                    {
+                        var local = Vector3.Transform(rig.BindPosition[h] - rig.BindPosition[ph], rig.BindRotationInverse[ph]);
+                        pos[bone] = pos[pn] + Vector3.Transform(local, rot[pn]);
+                    }
+                    else pos[bone] = pose.Set[h] && rig.Parent[h] < 0 ? pose.Position[h] : rig.BindPosition[h];
+                }
+                hips.Add(pos["Bip01"]);
+                foreach (var (bone, child) in ClimbRetarget.Bones)
+                {
+                    if (child is null || !pos.ContainsKey(child)) continue;
+                    var dt = pos[child] - pos[bone];
+                    var dd = scratch.DerivedPosition[donor.Handle(child)!.Value] - scratch.DerivedPosition[donor.Handle(bone)!.Value];
+                    if (dt.LengthSquared() < 1e-6f || dd.LengthSquared() < 1e-6f) continue;
+                    float a = MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(dt), Vector3.Normalize(dd)), -1, 1)) * 180 / MathF.PI;
+                    if (a > worst) { worst = a; worstAt = $"{bone} at {t:0.0}s"; }
+                }
+            }
+            donor.Return(scratch);
+            float travel = Vector3.Distance(new Vector3(hips[0].X, 0, hips[0].Z), new Vector3(hips[^1].X, 0, hips[^1].Z));
+            Check(finite && worst < 5, $"retarget: {skel} {clipName}: limbs follow Nora's (worst {worst:0.0} deg, {worstAt})");
+            Check(travel > 7 && travel < 15, $"retarget: {skel} {clipName}: the hips travel {travel:0.0} units (the clip's {Piloting.ClimbBehind} behind the suit)");
+        }
+    }
+    donor.Return(donor.Rent());
+}
+
+string? KenshiFolder()
+{
+    if (args.FirstOrDefault(a => a.StartsWith("--kenshi=", StringComparison.Ordinal)) is { } given) return given[9..];
+    // The original in <library>\steamapps\workshop\content\233860\<id> or <Kenshi>\mods\<name>: Kenshi is <library>\steamapps\common\Kenshi.
+    for (var dir = originalFolder is null ? null : new DirectoryInfo(originalFolder); dir is not null; dir = dir.Parent)
+    {
+        if (File.Exists(Path.Combine(dir.FullName, "data", "character", "meshes", "male_skeleton", "male_skeleton.skeleton"))) return dir.FullName;
+        string common = Path.Combine(dir.FullName, "common", "Kenshi");
+        if (dir.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) && Directory.Exists(common)) return common;
+    }
+    return null;
+}
+
 void CheckFixes12()
 {
     // 1.2 (tester report 2026-12-16, second round): the core, the headlamp, the hidden pilot, the laser's own sound.
@@ -785,6 +906,52 @@ void ProbeMeshes()
     }
 }
 
+// Probe (session 8): which bones a clip moves (--skel=, --clip=), Bip01 bones listed by name with how far they turn.
+void ProbeClipTracks()
+{
+    var sk = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(args.First(x => x.StartsWith("--skel=", StringComparison.Ordinal))[7..]));
+    string name = args.First(x => x.StartsWith("--clip=", StringComparison.Ordinal))[7..];
+    var clip = sk.Animations.First(x => x.Name == name);
+    var byHandle = sk.Bones.ToDictionary(x => x.Handle);
+    int bip = 0, other = 0; var parts = new List<string>();
+    foreach (var t in clip.Tracks.Where(t => t.KeyFrames.Count > 0))
+    {
+        var b = byHandle[t.Bone];
+        var k0 = t.KeyFrames[0];
+        float dr = t.KeyFrames.Max(k => 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(Quaternion.Normalize(k.Rotation), Quaternion.Normalize(k0.Rotation)))))) * 180 / MathF.PI;
+        float dp = t.KeyFrames.Max(k => Vector3.Distance(k.Translation, k0.Translation));
+        if (b.Name.StartsWith("Bip01")) { bip++; parts.Add($"{b.Name} turn {dr:0} move {dp:0.0}"); } else if (dr > 1 || dp > 0.1f) other++;
+    }
+    Console.WriteLine($"{name} {clip.Length:0.00}s: {bip} Bip01 tracks, {other} other moving tracks");
+    foreach (var p2 in parts) Console.WriteLine("  " + p2);
+    var bipBones = sk.Bones.Where(x => x.Name.StartsWith("Bip01")).Select(x => x.Name + "<" + (x.Parent is { } pp ? byHandle[pp].Name : "-")).Take(40);
+    Console.WriteLine("Bip01 parents: " + string.Join("; ", bipBones));
+}
+
+// Probe (session 8): bone names of skeleton --a= against each --b= (which of a's bones each b lacks; bind offsets of shared bones).
+void ProbeBoneCompare()
+{
+    var a = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(args.First(x => x.StartsWith("--a=", StringComparison.Ordinal))[4..]));
+    Console.WriteLine($"a: {a.Bones.Count} bones, {a.Animations.Count} clips");
+    foreach (var bp in args.Where(x => x.StartsWith("--b=", StringComparison.Ordinal)).Select(x => x[4..]))
+    {
+        var b = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(bp));
+        var bn = b.Bones.ToDictionary(x => x.Name);
+        var missing = a.Bones.Where(x => !bn.ContainsKey(x.Name)).Select(x => x.Name).ToList();
+        var sameHandle = a.Bones.Count(x => bn.TryGetValue(x.Name, out var y) && y.Handle == x.Handle);
+        float maxOff = a.Bones.Where(x => bn.ContainsKey(x.Name)).Select(x => Vector3.Distance(x.Position, bn[x.Name].Position)).DefaultIfEmpty(0).Max();
+        var ra = new Meitou.Data.Characters.SkeletonRig(a); var rb = new Meitou.Data.Characters.SkeletonRig(b);
+        foreach (var x in a.Bones.Where(x => x.Name.StartsWith("Bip01") && bn.ContainsKey(x.Name)))
+        {
+            int ha = ra.Handle(x.Name)!.Value, hb = rb.Handle(x.Name)!.Value;
+            var qa = Quaternion.Inverse(ra.BindRotationInverse[ha]); var qb = Quaternion.Inverse(rb.BindRotationInverse[hb]);
+            float ang = 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(Quaternion.Normalize(qa), Quaternion.Normalize(qb))))) * 180 / MathF.PI;
+            Console.WriteLine($"   {x.Name}: bind turn apart {ang:0.0} deg; model pos a ({ra.BindPosition[ha].X:0.0} {ra.BindPosition[ha].Y:0.0} {ra.BindPosition[ha].Z:0.0}) b ({rb.BindPosition[hb].X:0.0} {rb.BindPosition[hb].Y:0.0} {rb.BindPosition[hb].Z:0.0})");
+        }
+        Console.WriteLine($"b {Path.GetFileName(bp)}: {b.Bones.Count} bones; a's bones missing in b {missing.Count}: {string.Join(", ", missing.Take(15))}; same handle {sameHandle}; max bind offset {maxOff:0.00}");
+    }
+}
+
 // Probe: clip names of any skeleton under character/meshes matching a filter (session 7).
 void ProbeSkeletons()
 {
@@ -825,6 +992,418 @@ void ProbeClips()
                 parts.Add($"{b.Name}: move {dp:0.000} turn {dr:0.0}deg at0 ({k0.Translation.X:0.00} {k0.Translation.Y:0.00} {k0.Translation.Z:0.00})");
             }
             Console.WriteLine($"  {a.Name} ({a.Length:0.00}s): " + string.Join("; ", parts));
+        }
+    }
+}
+
+// 1.3.2: power armour is heavy (owner 2026-12-17): a driven suit walks slower than a person and runs at under half a fresh person's run.
+void CheckHeavyPace()
+{
+    // Greenlander (17-gamedata.quack): walk speed 15, run 70 at athletics 1 (speed min skill) to 120.
+    Check(Piloting.RatedWalk < 15 && Piloting.RatedWalk > Meitou.Simulation.Bodies.Speed.StayingLowSpeed,
+        $"heavypace: a suit walks at {Piloting.RatedWalk} (a person 15, the suits' race 16.07; above crouching 7)");
+    Check(Piloting.RatedRun < 70 * 0.5f && Piloting.RatedRun > Meitou.Simulation.Bodies.Speed.Minimum,
+        $"heavypace: a suit runs at {Piloting.RatedRun} (a fresh person 70; the game's floor 11)");
+    Check(Piloting.WalkCap == Piloting.RatedWalk, $"heavypace: a suit without a core walks at the heavy walk ({Piloting.WalkCap})");
+    Check(Piloting.RatedRun > Piloting.RatedWalk + 1, "heavypace: the run is above the walk (the game plays the run clip above walk + 1)");
+}
+
+// 1.3.2: the suit no longer jolts and gyrates while it shoots (owner 2026-12-17). Run through the game's own pose code (PoseScratch with the
+// suit's skeleton): a pose modifier's override sets the hips' turn but not their place (only a root bone's), so the game's own layer under it
+// carried them. Before: the game's aimshoot (a melee power swing in the suits' skeleton) and reload 1 under the shot pose. After: the pose's
+// own base layer (GunPose.BasePose), the hips where the Fallout clip has them, still through a shot.
+void CheckShootPose()
+{
+    string folder = originalFolder!;
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+    {
+        var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", file, file + ".skeleton"))));
+        int hip = rig.Handle("Bip01") ?? -1;
+        if (hip < 0 || rig.Parent[hip] < 0) { Check(false, $"shootpose: {file}: Bip01 is not under a root bone"); continue; }
+        var id = new Meitou.Simulation.CharacterId(9, 3);
+        long key = ((long)id.Slot << 32 | (uint)id.Generation) + 1;
+        Check(GunPose.IdOf(key) == id, "shootpose: the draw key maps back to the suit");
+        var ctx = new Meitou.Modding.PoseModifierContext { CharacterKey = key, Rig = rig };
+        var modifier = new GunPose();
+        double now = 1000;
+        GunPose.ForgetForCheck();
+        GunPose.SetClockForCheck(now);
+
+        Vector3 Hip(Meitou.Data.Characters.LayerDef? layer, float time, Meitou.Data.Characters.BonePose? over)
+        {
+            var scratch = rig.Rent();
+            try
+            {
+                scratch.PoseDerived(null, layer is null ? [] : new[] { new Meitou.Data.Characters.ActiveLayer(layer, time, 1) }, over);
+                return scratch.DerivedPosition[hip];
+            }
+            finally { rig.Return(scratch); }
+        }
+
+        static float Spread(List<Vector3> at) => at.Max(a => at.Max(b => Vector3.Distance(a, b)));
+
+        foreach (var (game, kind) in new[] { ("aimshoot", GunPose.Kind.Fire), ("reload 1", GunPose.Kind.Reload) })
+        {
+            var gameLayer = rig.Layer(null, game);
+            if (gameLayer is null) { Check(false, $"shootpose: {file}: no {game} clip"); continue; }
+            var state = kind == GunPose.Kind.Fire
+                ? new GunPose.State(kind, GunPose.FireSingleClip, now - 0.3, false, null, true, now - 5)
+                : new GunPose.State(kind, GunPose.ReloadClip, now - 1, false, 0.4f, true, now - 5);
+            GunPose.PutForCheck(id, state);
+            var over = modifier.ResolveBonePose(ctx, null);
+            if (over is null || !over.Set[hip]) { Check(false, $"shootpose: {file}: the gun pose sets the hips' turn"); continue; }
+            Check(!over.Set[hip] || rig.Parent[hip] >= 0, $"shootpose: {file}: the hips are not a root (their place comes from the base layer)");
+
+            // Before: the game's clip under the override, over its length.
+            var before = new List<Vector3>();
+            for (float t = 0; t < gameLayer.Clip.Length; t += 0.05f) before.Add(Hip(gameLayer, t, over));
+            float bad = Spread(before);
+            Check(bad > 1.5f, $"shootpose: {file}: under the shot pose the game's {game} would carry the hips {bad:0.00} units (the jolt)");
+
+            // After: the base the suit is drawn on.
+            var basePose = GunPose.BasePose(state, now);
+            var baseLayer = basePose is { } bp ? rig.Layer(null, bp.Animation) : null;
+            if (baseLayer is null) { Check(false, $"shootpose: {file}: {kind}: a base layer"); continue; }
+            var fixedHip = Hip(baseLayer, basePose!.Value.Time, over);
+            var clipHip = Hip(baseLayer, basePose.Value.Time, null);
+            Check(Vector3.Distance(fixedHip, clipHip) < 0.01f, $"shootpose: {file}: {kind}: the hips sit where the Fallout clip puts them ({Vector3.Distance(fixedHip, clipHip):0.000} apart)");
+
+            // Through a whole shot (the fire clip running 0..1 s with the steady base moving on), the hips stay within the ready clip's own breath.
+            var through = new List<Vector3>();
+            for (double dt = 0; dt < 1.0; dt += 0.05)
+            {
+                var s2 = state with { Start = now - dt, Begin = now - 5 - dt };
+                GunPose.PutForCheck(id, s2);
+                var o2 = modifier.ResolveBonePose(ctx, null);
+                var b2 = GunPose.BasePose(s2, now)!.Value;
+                through.Add(Hip(rig.Layer(null, b2.Animation), b2.Time, o2));
+            }
+            float good = Spread(through);
+            Check(good < 0.5f, $"shootpose: {file}: {kind}: through a shot the hips move {good:0.00} units (was {bad:0.00})");
+        }
+
+        // Moving with only the upper body posed, the game's legs stay (no base replaced).
+        Check(GunPose.BasePose(new GunPose.State(GunPose.Kind.Ready, GunPose.ReadyClip, now, true, null, false, now), now) is null,
+            $"shootpose: {file}: an upper-body pose keeps the game's own layers");
+    }
+}
+
+// 1.3.2 (tester report 2026-12-17: "jerks into the reference pose", "do not flow into each other"): a switch between two gun poses blends
+// from the pose last drawn, read back from the skin, with no jump in any bone or in the hips, and lands on the new pose.
+void CheckBlend()
+{
+    string folder = originalFolder!;
+    var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton"))));
+    var id = new Meitou.Simulation.CharacterId(7, 2);
+    long key = ((long)id.Slot << 32 | (uint)id.Generation) + 1;
+    var ctx = new Meitou.Modding.PoseModifierContext { CharacterKey = key, Rig = rig };
+    var modifier = new GunPose();
+    int hip = rig.Handle("Bip01") ?? -1;
+    var palette = new Matrix4x4[rig.BoneCount];
+    var game = new[] { new Meitou.Game.Rendering.Frame.CharacterPose("walk lower", 0.4f, 1), new Meitou.Game.Rendering.Frame.CharacterPose("walk upper", 0.4f, 1) };
+
+    // One frame as the renderer draws it: the base (the gun pose's own for a whole-body pose, else the game's layers), the override, the skin.
+    (Quaternion[] Rot, Vector3[] At) Draw(GunPose.State state, double t)
+    {
+        GunPose.SetClockForCheck(t);
+        GunPose.PutForCheck(id, state);
+        var over = modifier.ResolveBonePose(ctx, null);
+        var basePose = GunPose.BasePose(state, t);
+        var layers = basePose is { } bp ? new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, bp.Animation)!, bp.Time, 1) }
+            : game.Select(g => new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, g.Animation)!, g.Time, g.Weight)).ToArray();
+        var scratch = rig.Rent();
+        try
+        {
+            scratch.Pose(null, layers, palette, over);
+            modifier.ModifyPalette(ctx, palette);
+            return (scratch.DerivedRotation.Take(rig.BoneCount).ToArray(), scratch.DerivedPosition.Take(rig.BoneCount).ToArray());
+        }
+        finally { rig.Return(scratch); }
+    }
+
+    static float Angle(Quaternion a, Quaternion b) => 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(Quaternion.Normalize(a), Quaternion.Normalize(b))))) * 180 / MathF.PI;
+
+    GunPose.ForgetForCheck();
+    GunPose.WatchForCheck(id);
+    GunPose.PutGameForCheck(id, game);
+    double t0 = 500;
+    var aim = new GunPose.State(GunPose.Kind.Aim, GunPose.ReadyClip, t0 - 3, true, null, true, t0 - 10);
+    var shot = new GunPose.State(GunPose.Kind.Fire, GunPose.FireSingleClip, t0 - 0.4, false, null, true, t0 - 10);
+    var relaxed = GunPose.RelaxedState(false, true, t0 - 5, t0 - 10);
+    var walking = GunPose.RelaxedState(false, false, t0, t0 - 10);
+
+    // The read-back equals what was drawn.
+    var (r0, p0) = Draw(shot, t0 - 1 / 60.0);
+    var live = GunPose.LiveForCheck(id);
+    float readRot = 0, readAt = 0;
+    for (int h = 0; h < rig.BoneCount; h++)
+    {
+        readRot = Math.Max(readRot, Angle(live!.Drawn[h], r0[h]));
+        readAt = Math.Max(readAt, Vector3.Distance(live.DrawnAt[h], p0[h]));
+    }
+    Check(live is { HasDrawn: true } && readRot < 0.2f && readAt < 0.01f, $"blend: the pose read back from the skin is the pose drawn ({readRot:0.000} deg, {readAt:0.0000} units)");
+
+    // The end of a fight, frame by frame as Frame decides it: a shot, then the gun lowered (the ready-to-relaxed clip), then the idle.
+    {
+        var length = rig.Layer(null, GunPose.RelaxedHoldClip)?.Clip.Length ?? 0;
+        Check(Math.Abs(length - GunPose.LowerSeconds) < 0.02, $"blend: the lowering lasts its clip ({length:0.00} s)");
+        GunPose.ForgetForCheck();
+        GunPose.WatchForCheck(id);
+        GunPose.PutGameForCheck(id, game);
+        (Quaternion[] Rot, Vector3[] At) last = ([], []);
+        for (int i = 0; i < 6; i++) last = Draw(shot, t0 - (6 - i) / 60.0);
+        float worst = 0, worstHip = 0; var clips = new List<string>();
+        for (int i = 0; i <= 90; i++)
+        {
+            double t = t0 + i / 60.0;
+            var state = GunPose.RelaxedState(false, true, t0, t0 - 10, t0, t);
+            if (clips.Count == 0 || clips[^1] != state.Clip) clips.Add(state.Clip);
+            var now = Draw(state, t);
+            for (int h = 0; h < rig.BoneCount; h++) worst = Math.Max(worst, Angle(now.Rot[h], last.Rot[h]));
+            worstHip = Math.Max(worstHip, Vector3.Distance(now.At[hip], last.At[hip]));
+            last = now;
+        }
+        Check(clips.SequenceEqual([GunPose.RelaxedHoldClip, GunPose.RelaxedIdleClip]) && worst < 8 && worstHip < 0.35f,
+            $"blend: after a fight the gun is lowered, then the idle starts ({string.Join(" then ", clips)}; at most {worst:0.0} deg and {worstHip:0.00} units a frame)");
+    }
+
+    foreach (var (name, before, after) in new[] { ("shot to relaxed (the end of a fight)", shot, relaxed), ("relaxed to walking (setting off)", relaxed, walking),
+                 ("walking to relaxed (stopping)", walking, relaxed), ("relaxed to aim", relaxed, aim) })
+    {
+        GunPose.ForgetForCheck();
+        GunPose.WatchForCheck(id);
+        GunPose.PutGameForCheck(id, game);
+        // A few frames of the old pose, then the switch, then 0.4 s of frames at 60 a second.
+        (Quaternion[] Rot, Vector3[] At) last = ([], []);
+        for (int i = 0; i < 6; i++) last = Draw(before, t0 - (6 - i) / 60.0);
+        float worstStep = 0, worstHip = 0;
+        for (int i = 0; i <= 24; i++)
+        {
+            var now = Draw(after, t0 + i / 60.0);
+            for (int h = 0; h < rig.BoneCount; h++) worstStep = Math.Max(worstStep, Angle(now.Rot[h], last.Rot[h]));
+            worstHip = Math.Max(worstHip, Vector3.Distance(now.At[hip], last.At[hip]));
+            last = now;
+        }
+        // The old way: the new pose faded in from the game's own pose (weight 0 at the switch).
+        float oldJump = 0;
+        {
+            GunPose.ForgetForCheck();
+            GunPose.SetClockForCheck(t0);
+            GunPose.PutForCheck(id, before);
+            var o = modifier.ResolveBonePose(ctx, null);
+            var a = rig.Rent(); var b = rig.Rent();
+            a.PoseDerived(null, GunPose.BasePose(before, t0) is { } fb ? new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, fb.Animation)!, fb.Time, 1) } : [], o);
+            b.PoseDerived(null, game.Select(g => new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, g.Animation)!, g.Time, g.Weight)).ToArray());
+            for (int h = 0; h < rig.BoneCount; h++) oldJump = Math.Max(oldJump, Angle(a.DerivedRotation[h], b.DerivedRotation[h]));
+            rig.Return(a); rig.Return(b);
+        }
+        // Landing: after the blend, the pose is the new one's own.
+        GunPose.ForgetForCheck();
+        GunPose.PutGameForCheck(id, game);
+        var pure = Draw(after, t0 + 0.4);
+        float landed = 0;
+        for (int h = 0; h < rig.BoneCount; h++) landed = Math.Max(landed, Angle(pure.Rot[h], last.Rot[h]));
+        Check(worstStep < 8 && worstHip < 0.35f && landed < 2,
+            $"blend: {name}: no bone turns more than {worstStep:0.0} deg in a frame (fading from the game's pose: {oldJump:0} deg at once), the hips move {worstHip:0.00} units a frame at most, and it lands on the new pose ({landed:0.0} deg off)");
+    }
+}
+
+// 1.3.2 (tester: the laser rifle "under the hands rather than in them"): the AER9 is lifted in its own frame, which is straight up in the
+// suits' rifle clips; with no shift the place is Meitou's own (AttachToBone), so no other gun moves.
+void CheckHold()
+{
+    string folder = originalFolder!;
+    var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton"))));
+    var rot = Quaternion.Normalize(new Quaternion(0.1f, 0.2f, 0.3f, 0.9f)); var at = new Vector3(0.5f, -1, 2); var local = Matrix4x4.CreateScale(1.1f);
+    var meitou = local * (Matrix4x4.CreateFromQuaternion(rot) * Matrix4x4.CreateTranslation(at));
+    var none = GunPose.HeldOffset(rot, at, local, Vector3.Zero);
+    float d = 0; for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) d = Math.Max(d, MathF.Abs(meitou[i, j] - none[i, j]));
+    Check(d < 1e-5f, "hold: with no shift a gun hangs where Meitou puts it");
+    Check(GunPose.HoldShift.Count == 1 && GunPose.HoldShift.ContainsKey("5200112-Kenshi_Nora.mod"), "hold: only the AER9 laser rifle is lifted");
+
+    int hand = rig.Handle("tag_righthand") ?? -1;
+    foreach (var clip in new[] { GunPose.ReadyClip, GunPose.RelaxedIdleClip })
+    {
+        var sc = rig.Rent();
+        sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, clip)!, 0, 1) });
+        var bone = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(sc.DerivedRotation[hand] * GunPose.GripTurn)) * Matrix4x4.CreateTranslation(sc.DerivedPosition[hand]);
+        var shift = GunPose.HoldShift["5200112-Kenshi_Nora.mod"];
+        var before = (GunPose.HeldOffset(Quaternion.Identity, Vector3.Zero, null, Vector3.Zero) * bone).Translation;
+        var after = (GunPose.HeldOffset(Quaternion.Identity, Vector3.Zero, null, shift) * bone).Translation;
+        var move = after - before;
+        Check(move.Y > 0.6f * shift.Length() && MathF.Abs(move.Length() - shift.Length()) < 0.01f,
+            $"hold: {clip}: the AER9 moves {move.Length():0.00} units, {move.Y:0.00} of them up");
+        rig.Return(sc);
+    }
+}
+
+// 1.3.2 investigation: each gun's grip (the vertices below its barrel line, around the trigger) against the right palm in the ready pose.
+void ProbeGrips()
+{
+    string folder = originalFolder!;
+    var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton"))));
+    int hand = rig.Handle("tag_righthand") ?? -1, palm = rig.Handle("Bip01 R Hand") ?? -1, lpalm = rig.Handle("Bip01 L Hand") ?? -1;
+    int f1 = rig.Handle("Bip01 R Finger1") ?? -1, lf1 = rig.Handle("Bip01 L Finger1") ?? -1;
+    foreach (var (clip, at) in new[] { (GunPose.ReadyClip, 0f), (GunPose.RelaxedIdleClip, 0f) })
+    {
+        var sc = rig.Rent();
+        sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, clip)!, at, 1) });
+        var tag = Matrix4x4.CreateFromQuaternion(GunPose.GripTurn) * Matrix4x4.CreateFromQuaternion(sc.DerivedRotation[hand]) * Matrix4x4.CreateTranslation(sc.DerivedPosition[hand]);
+        Matrix4x4.Invert(tag, out var inv);
+        string V(Vector3 v) => $"({v.X:0.00} {v.Y:0.00} {v.Z:0.00})";
+        Console.WriteLine($"== {clip}: gun up (mesh +X) -> {V(Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitX, tag)))}, forward (mesh +Y) -> {V(Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, tag)))}");
+        Console.WriteLine($"   in the gun's frame: right palm {V(Vector3.Transform(sc.DerivedPosition[palm], inv))} right finger1 {V(Vector3.Transform(sc.DerivedPosition[f1], inv))} left palm {V(Vector3.Transform(sc.DerivedPosition[lpalm], inv))} left finger1 {V(Vector3.Transform(sc.DerivedPosition[lf1], inv))}");
+        rig.Return(sc);
+    }
+    string? dump = args.FirstOrDefault(a => a.StartsWith("--dump=", StringComparison.Ordinal))?[7..];
+    if (dump is not null)
+    {
+        Directory.CreateDirectory(dump);
+        var sc = rig.Rent();
+        sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, GunPose.ReadyClip)!, 0, 1) });
+        var tag = Matrix4x4.CreateFromQuaternion(GunPose.GripTurn) * Matrix4x4.CreateFromQuaternion(sc.DerivedRotation[hand]) * Matrix4x4.CreateTranslation(sc.DerivedPosition[hand]);
+        Matrix4x4.Invert(tag, out var inv);
+        var bones = new List<string>();
+        for (int h = 0; h < rig.BoneCount; h++)
+        {
+            string name = rig.ByHandle[h]?.Name ?? "";
+            if (!name.Contains(" R ") && !name.Contains(" L ") && !name.Contains("tag_")) continue;
+            if (!(name.Contains("Hand") || name.Contains("Finger") || name.Contains("Forearm") || name.Contains("tag_"))) continue;
+            var q = Vector3.Transform(sc.DerivedPosition[h], inv);
+            int par = rig.Parent[h];
+            var pq = par >= 0 ? Vector3.Transform(sc.DerivedPosition[par], inv) : q;
+            bones.Add($"{name},{q.X},{q.Y},{q.Z},{pq.X},{pq.Y},{pq.Z}");
+        }
+        File.WriteAllLines(Path.Combine(dump, "hands.csv"), bones);
+        rig.Return(sc);
+    }
+    foreach (var rel in new[] { "character/meshes/nora/AER9.mesh", "FO4AssaultRifle.mesh", "FO4Minigun.mesh", "FO4GatlingLaser.mesh", "character/meshes/nora/Pistol10mm.mesh" })
+    {
+        var m = Meitou.Data.Ogre.OgreMeshReader.Read(File.ReadAllBytes(Path.Combine(folder, rel.Replace('/', Path.DirectorySeparatorChar))));
+        var v = m.TriangleCorners();
+        if (dump is not null) File.WriteAllLines(Path.Combine(dump, Path.GetFileNameWithoutExtension(rel) + ".csv"), v.Select(p => $"{p.X},{p.Y},{p.Z}"));
+        // Slices along the barrel (mesh Y): the lowest point (min X) in each, to find where the grips hang down.
+        float y0 = v.Min(p => p.Y), y1 = v.Max(p => p.Y);
+        var line = new List<string>();
+        for (int i = 0; i < 12; i++)
+        {
+            float a = y0 + (y1 - y0) * i / 12, b = y0 + (y1 - y0) * (i + 1) / 12;
+            var sl = v.Where(p => p.Y >= a && p.Y < b).ToArray();
+            if (sl.Length == 0) continue;
+            line.Add($"y {a:0.0}..{b:0.0}: x {sl.Min(p => p.X):0.00}..{sl.Max(p => p.X):0.00}");
+        }
+        Console.WriteLine($"{rel}: " + string.Join("; ", line));
+    }
+}
+
+// 1.3.2 investigation: the suits' hands point (pa_melee.phs) as Meitou reads it, against tag_righthand's bind pose and the right hand.
+void ProbeHoldPoint()
+{
+    string folder = originalFolder!;
+    var phs = Meitou.Data.Characters.PhysicsAttachmentFile.ReadFile(Path.Combine(folder, "character", "meshes", "pa_modules", "pa_melee.phs"));
+    foreach (var a in phs.Actors)
+        foreach (var pt in a.Points)
+        {
+            var (pos, rot) = a.Offset(pt);
+            Console.WriteLine($"actor {a.Name} bone {a.Bone} bonePos ({a.BonePosition.X:0.###} {a.BonePosition.Y:0.###} {a.BonePosition.Z:0.###}) boneRot {a.BoneRotation}; point ({pt.Position.X:0.###} {pt.Position.Y:0.###} {pt.Position.Z:0.###}) rot {pt.Rotation} -> bone-local ({pos.X:0.###} {pos.Y:0.###} {pos.Z:0.###}) |{pos.Length():0.###}| rot {rot}");
+        }
+    var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton"))));
+    foreach (var name in new[] { "tag_righthand", "Bip01 R Hand", "Bip01 R Finger0", "Bip01 R Finger1", "Bip01 L Hand", "Bip01 Prop1", "Bip01 Prop2" })
+    {
+        int h = rig.Handle(name) ?? -1;
+        if (h < 0) { Console.WriteLine($"{name}: none"); continue; }
+        var b = rig.BindPosition[h]; var r = Quaternion.Inverse(rig.BindRotationInverse[h]);
+        Console.WriteLine($"{name} #{h} parent {rig.Parent[h]} bind ({b.X:0.###} {b.Y:0.###} {b.Z:0.###}) rot {r}");
+    }
+    // In the ready pose: where the hold point lands, the old way (bone turned) and the new way (gun turned about the point), vs the palm.
+    int hand = rig.Handle("tag_righthand") ?? -1, palm = rig.Handle("Bip01 R Hand") ?? -1, lpalm = rig.Handle("Bip01 L Hand") ?? -1;
+    var hp = phs.Actors.SelectMany(a => a.Points.Select(p => (a, p))).First(x => x.a.Name == "hands");
+    var (pp, pr) = hp.a.Offset(hp.p);
+    foreach (var clip in new[] { GunPose.ReadyClip, GunPose.RelaxedIdleClip, GunPose.FireSingleClip })
+    {
+        var layer = rig.Layer(null, clip)!;
+        var sc = rig.Rent();
+        sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(layer, 0, 1) });
+        var oldTag = Matrix4x4.CreateFromQuaternion(pr) * Matrix4x4.CreateTranslation(pp) * Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(sc.DerivedRotation[hand] * GunPose.GripTurn)) * Matrix4x4.CreateTranslation(sc.DerivedPosition[hand]);
+        var newTag = (Matrix4x4.CreateFromQuaternion(pr) * Matrix4x4.CreateFromQuaternion(GunPose.GripTurn) * Matrix4x4.CreateTranslation(pp)) * Matrix4x4.CreateFromQuaternion(sc.DerivedRotation[hand]) * Matrix4x4.CreateTranslation(sc.DerivedPosition[hand]);
+        var o = oldTag.Translation; var n = newTag.Translation; var pa = sc.DerivedPosition[palm]; var lp = sc.DerivedPosition[lpalm];
+        var fwdO = Vector3.TransformNormal(Vector3.UnitZ, oldTag); var fwdN = Vector3.TransformNormal(Vector3.UnitZ, newTag);
+        Console.WriteLine($"{clip}: palm ({pa.X:0.##} {pa.Y:0.##} {pa.Z:0.##}) left palm ({lp.X:0.##} {lp.Y:0.##} {lp.Z:0.##}); old hold ({o.X:0.##} {o.Y:0.##} {o.Z:0.##}) {Vector3.Distance(o, pa):0.##} from palm; new hold ({n.X:0.##} {n.Y:0.##} {n.Z:0.##}) {Vector3.Distance(n, pa):0.##} from palm; rot equal {MathF.Abs(Quaternion.Dot(Quaternion.CreateFromRotationMatrix(oldTag), Quaternion.CreateFromRotationMatrix(newTag))):0.0000}");
+        rig.Return(sc);
+    }
+}
+
+// 1.3.2 investigation: where the gun hand is and how the forearms point in each hold (is the relaxed hold lowered?).
+void ProbeHolds()
+{
+    string folder = originalFolder!;
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+    {
+        var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", file, file + ".skeleton"))));
+        int hand = rig.Handle("tag_righthand") ?? -1, fore = rig.Handle("Bip01 R Forearm") ?? -1, handR = rig.Handle("Bip01 R Hand") ?? -1, pelvis = rig.Handle("Bip01 Pelvis") ?? -1;
+        Console.WriteLine($"== {file}: hand {hand} forearm {fore}");
+        foreach (var (clip, frac) in new[] { (GunPose.ReadyClip, 0f), (GunPose.RelaxedHoldClip, 0f), (GunPose.RelaxedHoldClip, 0.5f), (GunPose.RelaxedHoldClip, 1f), (GunPose.RelaxedIdleClip, 0f), (GunPose.RelaxedIdleClip, 0.5f) })
+        {
+            var layer = rig.Layer(null, clip);
+            if (layer is null) { Console.WriteLine($"  {clip}: missing"); continue; }
+            var sc = rig.Rent();
+            sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(layer, frac * (layer.Clip.Length - 0.001f), 1) });
+            var hp = sc.DerivedPosition[handR]; var fp = sc.DerivedPosition[fore]; var pp = sc.DerivedPosition[pelvis];
+            var dir = Vector3.Normalize(hp - fp);
+            float below = MathF.Asin(-dir.Y) * 180 / MathF.PI;
+            Console.WriteLine($"  {clip} at {frac:0.0} of {layer.Clip.Length:0.00}s: right hand ({hp.X:0.0} {hp.Y:0.0} {hp.Z:0.0}) above pelvis {hp.Y - pp.Y:0.0}, ahead {hp.Z - pp.Z:0.0}; forearm points {below:0} deg down");
+            rig.Return(sc);
+        }
+    }
+}
+
+// 1.3.2 investigation: which of the suits' idle clips are the bare reference pose (every track at its bind turn).
+void ProbeRefClips()
+{
+    string folder = originalFolder!;
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+    {
+        var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", file, file + ".skeleton")));
+        var refs = new List<string>();
+        foreach (var a in skel.Animations)
+        {
+            float most = 0;
+            foreach (var t in a.Tracks)
+                foreach (var k in t.KeyFrames)
+                    most = MathF.Max(most, 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Normalize(k.Rotation).W))) * 180 / MathF.PI);
+            if (most < 2f) refs.Add($"{a.Name} ({a.Length:0.00}s, {a.Tracks.Count} tracks)");
+        }
+        Console.WriteLine($"== {file}: {refs.Count} of {skel.Animations.Count} clips are the reference pose (every turn under 2 deg): " + string.Join(" | ", refs));
+    }
+}
+
+// 1.3.2 investigation: the clips the game itself plays on a suit while it shoots (aimshoot, shoot and the rest), the hip bone's travel in
+// each, and where Bip01 hangs (only a root bone's position is taken from a pose modifier; every other bone keeps the game's own travel).
+void ProbeShootClips()
+{
+    string folder = originalFolder!;
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+    {
+        var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", file, file + ".skeleton")));
+        Console.WriteLine($"== {file}: {skel.Animations.Count} clips, roots: " + string.Join(", ", skel.Bones.Where(b => b.Parent is null).Select(b => b.Name + "#" + b.Handle)));
+        foreach (var name in new[] { "Bip01", "Bip01 Pelvis", "Bip01 Spine" })
+            if (skel.Bones.FirstOrDefault(b => b.Name == name) is { } bb) Console.WriteLine($"  {name}#{bb.Handle} parent {(bb.Parent is { } ph ? skel.Bones.First(x => x.Handle == ph).Name : "none")}");
+        var hip = skel.Bones.FirstOrDefault(b => b.Name == "Bip01");
+        foreach (var a in skel.Animations.Where(a => !a.Name.StartsWith("pa_rifle", StringComparison.Ordinal) && !a.Name.StartsWith("t45_", StringComparison.Ordinal)))
+        {
+            var t = hip is null ? null : a.Tracks.FirstOrDefault(x => x.Bone == hip.Handle && x.KeyFrames.Count > 0);
+            if (t is null) { Console.WriteLine($"  {a.Name} ({a.Length:0.00}s): no hip track"); continue; }
+            var k0 = t.KeyFrames[0];
+            float dp = t.KeyFrames.Max(k => Vector3.Distance(k.Translation, k0.Translation));
+            float dr = t.KeyFrames.Max(k => 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(Quaternion.Normalize(k.Rotation), Quaternion.Normalize(k0.Rotation)))))) * 180 / MathF.PI;
+            Console.WriteLine($"  {a.Name} ({a.Length:0.00}s): hip move {dp:0.00} turn {dr:0.0}deg at0 ({k0.Translation.X:0.00} {k0.Translation.Y:0.00} {k0.Translation.Z:0.00})");
+        }
+        foreach (var a in skel.Animations.Where(a => a.Name is "aimshoot" or "shoot"))
+        {
+            var t = a.Tracks.FirstOrDefault(x => x.Bone == hip!.Handle && x.KeyFrames.Count > 0);
+            if (t is null) continue;
+            Console.WriteLine($"  -- {a.Name} hip keys: " + string.Join(" ", t.KeyFrames.Where((_, i) => i % Math.Max(1, t.KeyFrames.Count / 16) == 0)
+                .Select(k => $"[{k.Time:0.00}s ({k.Translation.X:0.0} {k.Translation.Y:0.0} {k.Translation.Z:0.0})]")));
         }
     }
 }
