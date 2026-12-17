@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Modding;
@@ -14,6 +15,9 @@ namespace FweMeitou;
 /// 1.2 (tester report: "is it possible for the laser to be a solid beam like in game"): each shot also draws a solid beam at once, from the muzzle
 /// to the first character on the shot's line (or where the bolt lands, once known), for a sixth of a second, as Fallout's lasers; and the
 /// original's own shot sound plays (<see cref="LaserSound"/>) instead of the crossbow's.
+/// 1.3.3 (tester 2026-12-17: "AI targeting dead enemies", "shooting despite no direct line of sight"): the solid beam ends where the bolt will
+/// end, worked out on the tick thread as the game flies it (<see cref="SimTick"/>): at the ground or a wall it meets, or the first body in its way
+/// the game's bolt would strike. Before, the beam ran through hills and walls to the nearest character near its line, dead bodies included.
 /// </summary>
 internal static class LaserFx
 {
@@ -62,7 +66,7 @@ internal static class LaserFx
     /// The solid beams shown now (1.2): the bolt's id, from the muzzle to its end, whether that end is the bolt's own (it landed), and the real
     /// seconds it shows from and until.
     /// </summary>
-    static readonly List<(int Id, Vector3 From, Vector3 To, bool Landed, double Start, double Until)> s_beams = [];
+    static readonly List<(int Id, Vector3 From, Vector3 To, bool Landed, double Start, double Until, bool Pending)> s_beams = [];
 
     /// <summary>
     /// How long a solid beam shows, and the longest one drawn when nothing is on the shot's line (units).
@@ -162,21 +166,31 @@ internal static class LaserFx
     }
 
     /// <summary>
-    /// A laser shot's solid beam: from the muzzle along the shot to the first character it passes within a body's width of (the one it is meant
-    /// for, nearly always), else a short way ahead until the bolt's end is known.
+    /// A laser shot's solid beam: from the muzzle to where the tick thread found the bolt will end (<see cref="SimEnds"/>: the ground, a wall,
+    /// or the body it strikes), else a short way ahead. Until that end is known (it nearly always is when the shot is seen), the beam runs to the
+    /// first standing character it passes within a body's width of, and takes the known end the moment it comes (<see cref="Frame"/>).
     /// </summary>
     static void Solid(in ProjectileEvent e)
     {
         if (s_beams.Count >= MaxBeams || e.Direction.LengthSquared() < 1e-6f) return;
 
         var way = Vector3.Normalize(e.Direction);
+        if (SimEnds.TryRemove(e.Id, out var known))
+        {
+            s_beams.Add((e.Id, e.Position, known.Hit ? known.End : e.Position + way * SolidMiss, false, s_clock, s_clock + SolidSeconds, false));
+            SolidBeams++;
+            EndsUsed++;
+            return;
+        }
+
         float best = SolidReach;
         bool hit = false;
         if (s_snapshot is { } snapshot)
         {
             foreach (var who in snapshot.Characters)
             {
-                if (who.Id == e.Shooter) continue;
+                // Not the shooter, and not a body on the ground (1.2 drew beams into the dead).
+                if (who.Id == e.Shooter || who.Down) continue;
                 var chest = who.Position + new Vector3(0, 12, 0);
                 float t = Vector3.Dot(chest - e.Position, way);
                 if (t < 4 || t >= best) continue;
@@ -189,7 +203,7 @@ internal static class LaserFx
         }
 
         var to = e.Position + way * (hit ? best : SolidMiss);
-        s_beams.Add((e.Id, e.Position, to, false, s_clock, s_clock + SolidSeconds));
+        s_beams.Add((e.Id, e.Position, to, false, s_clock, s_clock + SolidSeconds, true));
         SolidBeams++;
     }
 
@@ -206,7 +220,7 @@ internal static class LaserFx
 
             float drawn = Vector3.Distance(b.From, b.To), real = Vector3.Distance(b.From, at);
             var to = real < drawn - 1 || drawn <= SolidMiss + 1 ? at : b.To;
-            s_beams[i] = (b.Id, b.From, to, true, b.Start, Math.Max(b.Until, s_clock + 0.06));
+            s_beams[i] = (b.Id, b.From, to, true, b.Start, Math.Max(b.Until, s_clock + 0.06), false);
             return;
         }
     }
@@ -233,13 +247,21 @@ internal static class LaserFx
             s_recent.Clear();
             s_flashes.Clear();
             s_beams.Clear();
+            SimEnds.Clear();
             LaserSound.LaserShooters.Clear();
         }
 
-        // The solid beams: a bright core and a wider red glow, fading out.
+        // The solid beams: a bright core and a wider red glow, fading out. A beam drawn before its end was known takes it now.
         for (int i = s_beams.Count - 1; i >= 0; i--)
         {
             var b = s_beams[i];
+            if (b.Pending && SimEnds.TryRemove(b.Id, out var known))
+            {
+                var way = b.To - b.From;
+                b = (b.Id, b.From, known.Hit ? known.End : b.From + (way.LengthSquared() > 1e-6f ? Vector3.Normalize(way) : Vector3.UnitZ) * SolidMiss, b.Landed, b.Start, b.Until, false);
+                s_beams[i] = b;
+                EndsUsed++;
+            }
             if (s_clock >= b.Until || !Options.Current.LaserBeams)
             {
                 s_beams.RemoveAt(i);
@@ -278,5 +300,149 @@ internal static class LaserFx
         if (s_lamps.Count > 0) c.Meshes.Lamps(s_lamps);
     }
 
-    internal static string Status() => $"laser beams {(Options.Current.LaserBeams ? "on" : "off")}: {Beams} beams ({SolidBeams} solid) of {Bolts} bolts seen, {Glows} of {BoltHits} bolt hits glowed, {s_flying.Count} in flight; laser sound {LaserSound.Note}, {LaserSound.Played} played, {LaserSound.Muted} crossbow sounds left out";
+    internal static string Status() => $"laser beams {(Options.Current.LaserBeams ? "on" : "off")}: {Beams} beams ({SolidBeams} solid) of {Bolts} bolts seen, {Glows} of {BoltHits} bolt hits glowed, {s_flying.Count} in flight, {EndsFound} ends worked out ({EndsUsed} used); laser sound {LaserSound.Note}, {LaserSound.Played} played, {LaserSound.Muted} crossbow sounds left out";
+
+    // -------------------------------------------------------------------------------------------------------------------------------------------
+    // Where each laser bolt will end (tick thread)
+    // -------------------------------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The end found for each new laser bolt (by bolt id), and whether it strikes something there (false: nothing within <see cref="SolidReach"/>).
+    /// Written on the tick thread, taken on the host's.
+    /// </summary>
+    internal static readonly ConcurrentDictionary<int, (Vector3 End, bool Hit)> SimEnds = new();
+
+    /// <summary>
+    /// Ends worked out, and ends a beam took (the status line).
+    /// </summary>
+    internal static long EndsFound, EndsUsed;
+
+    static int s_newestBolt = -1;
+
+    /// <summary>
+    /// A new world (the system is made anew): bolt ids start again.
+    /// </summary>
+    internal static void ResetSim()
+    {
+        s_newestBolt = -1;
+        SimEnds.Clear();
+    }
+
+    delegate float SolidHit(IWalkability walk, Meitou.Simulation.Ragdolls.IRagdollEnvironment? buildings, Vector3 from, Vector3 seg, float terrainStep,
+        out bool building, out bool ready, bool roofs);
+
+    static SolidHit? s_solid;
+    static Func<CharacterCold, Vector3>? s_hull;
+    static bool s_bound;
+
+    /// <summary>
+    /// The game's own tests a bolt's flight makes (internal): the ground and buildings (SolidHits.Hit) and a body's box (CombatSystem.HullHalf).
+    /// </summary>
+    static void Bind()
+    {
+        if (s_bound) return;
+        s_bound = true;
+        try
+        {
+            if (HarmonyLib.AccessTools.TypeByName("Meitou.Simulation.Combat.SolidHits") is { } hits
+                && HarmonyLib.AccessTools.Method(hits, "Hit", [typeof(IWalkability), typeof(Meitou.Simulation.Ragdolls.IRagdollEnvironment), typeof(Vector3), typeof(Vector3),
+                    typeof(float), typeof(bool).MakeByRefType(), typeof(bool).MakeByRefType(), typeof(bool)]) is { } hit)
+                s_solid = HarmonyLib.AccessTools.MethodDelegate<SolidHit>(hit);
+            if (HarmonyLib.AccessTools.Method(typeof(CombatSystem), "HullHalf", [typeof(CharacterCold)]) is { } half)
+                s_hull = HarmonyLib.AccessTools.MethodDelegate<Func<CharacterCold, Vector3>>(half);
+        }
+        catch (Exception e)
+        {
+            FweMeitouMod.Context?.Log($"laser beams: the game's flight tests are not reachable ({e.GetBaseException().Message}); beams end at the nearest standing character");
+        }
+    }
+
+    /// <summary>
+    /// Each tick after the fights (FweMeitouSystem.SlowWorld): the end of every laser bolt fired since the last tick.
+    /// </summary>
+    internal static void SimTick(World world)
+    {
+        if (!Options.Current.Enabled || !Options.Current.LaserBeams || world.SystemOf<CombatSystem>() is not { } combat) return;
+        var bolts = combat.PublishProjectiles();
+        if (bolts.Count == 0) return;
+        Bind();
+        int newest = s_newestBolt;
+        foreach (var p in bolts)
+        {
+            if (p.Id <= s_newestBolt) continue;
+            newest = Math.Max(newest, p.Id);
+            if (p.Stuck || !IsLaser(p.Mesh) || EndOf(world, combat, p) is not { } end) continue;
+            SimEnds[p.Id] = end;
+            EndsFound++;
+        }
+        s_newestBolt = newest;
+        if (SimEnds.Count > 256)
+            foreach (var id in SimEnds.Keys)
+                if (id < newest - 256) SimEnds.TryRemove(id, out _);
+    }
+
+    /// <summary>
+    /// Where a bolt flying straight on from <paramref name="p"/> ends within <see cref="SolidReach"/>, as the game flies it (ProjectileFlight.Step):
+    /// the ground or a wall (SolidHits), or the first body whose box it enters that the game's bolt strikes: one it could be shooting at (an enemy
+    /// of the shooter), alive or dead. A friend or a bystander is taken to be missed, as the game's bolt mostly avoids them. Null: no direction.
+    /// </summary>
+    internal static (Vector3 End, bool Hit)? EndOf(World world, CombatSystem combat, in ProjectileSnapshot p)
+    {
+        if (p.Direction.LengthSquared() < 1e-6f) return null;
+        var dir = Vector3.Normalize(p.Direction);
+        var from = p.Position;
+        var seg = dir * SolidReach;
+        float best = 1;
+        bool hit = false;
+        if (s_solid is { } solid)
+        {
+            float g = solid(world.Walkability, combat.Buildings, from, seg, 5f, out _, out bool ready, false);
+            if (ready && g >= 0) (best, hit) = (g, true);
+        }
+
+        var table = world.Characters;
+        var prev = table.Previous;
+        int shooter = !p.Shooter.IsNone && table.TryResolveNext(p.Shooter, out int s) ? s : -1;
+        var shooterCold = shooter >= 0 ? table.Cold(shooter) : null;
+        if (s_hull is { } hullOf)
+            for (int o = 0; o < table.HighWater; o++)
+            {
+                if (o == shooter || !prev[o].Alive) continue;
+                var rel = prev[o].Position - from;
+                float along = Vector3.Dot(rel, dir);
+                if (along < -60 || along > SolidReach * best + 60) continue;
+                var side = rel - dir * along;
+                if (side.X * side.X + side.Z * side.Z > 60 * 60) continue;
+                if (table.Cold(o) is not { } oc || !oc.CarriedBy.IsNone || oc.Race is null || oc.Medical is null) continue;
+                if (shooterCold is not null && !Meitou.Simulation.Bodies.CharacterFacts.RegardsEnemy(world, combat.Memory, combat.Relations, shooter, shooterCold, o, oc, disguise: true)) continue;
+                if (HitHull(from, seg, prev[o].Position, hullOf(oc), out float t) && t < best) (best, hit) = (t, true);
+            }
+
+        return (from + seg * best, hit);
+    }
+
+    /// <summary>
+    /// Where a segment enters a body's box (feet at the bottom middle, <paramref name="half"/> its half size; height twice half.Y), as a share of the
+    /// segment: Meitou's CombatSystem.HitHull.
+    /// </summary>
+    internal static bool HitHull(Vector3 from, Vector3 seg, Vector3 feet, Vector3 half, out float t)
+    {
+        float t0 = 0, t1 = 1;
+        t = 0;
+        if (!Slab(from.X, seg.X, feet.X - half.X, feet.X + half.X, ref t0, ref t1)) return false;
+        if (!Slab(from.Y, seg.Y, feet.Y, feet.Y + 2 * half.Y, ref t0, ref t1)) return false;
+        if (!Slab(from.Z, seg.Z, feet.Z - half.Z, feet.Z + half.Z, ref t0, ref t1)) return false;
+        t = t0;
+        return true;
+    }
+
+    static bool Slab(float o, float d, float lo, float hi, ref float t0, ref float t1)
+    {
+        if (MathF.Abs(d) < 1e-8f) return o >= lo && o <= hi;
+        float a = (lo - o) / d, b = (hi - o) / d;
+        if (a > b) (a, b) = (b, a);
+        t0 = MathF.Max(t0, a);
+        t1 = MathF.Min(t1, b);
+        return t0 <= t1;
+    }
 }

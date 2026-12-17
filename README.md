@@ -3,7 +3,9 @@
 A Meitou code mod that brings the code parts of "Fallout: Wasteland Expedition" (Steam Workshop
 [3855662295](https://steamcommunity.com/sharedfiles/filedetails/?id=3855662295), by ReinOufer) to
 [Meitou](https://github.com/VlcekM/MeitouClient): power armour you climb into, the Vertibird (flare, flights,
-door gun, can be shot down), laser beams and the original's sounds. Not made or endorsed by ReinOufer.
+door gun, can be shot down), laser beams and the original's sounds; since 1.4 also the minigun's and gatling laser's
+heavy-gun clips (read from the original's T45Pilot-placement.dll at run time), spinning barrels, laser kills turning
+to ash, the original's texts in English and its item pictures. Not made or endorsed by ReinOufer.
 
 Steam Workshop: [3857373646](https://steamcommunity.com/sharedfiles/filedetails/?id=3857373646).
 

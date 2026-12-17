@@ -43,6 +43,8 @@ if (mode is "all" or "shootpose") CheckShootPose();
 if (mode is "all" or "heavypace") CheckHeavyPace();
 if (mode is "all" or "blend") CheckBlend();
 if (mode is "all" or "hold") CheckHold();
+if (mode is "all" or "fixes133") CheckFixes133();
+if (mode is "all" or "fixes14") CheckFixes14();
 if (mode is "clipprobe") ProbeClips();
 if (mode is "handprobe") ProbeHands();
 if (mode is "gunprobe") ProbeGuns();
@@ -55,6 +57,7 @@ if (mode is "refprobe") ProbeRefClips();
 if (mode is "holdprobe") ProbeHolds();
 if (mode is "handsprobe") ProbeHoldPoint();
 if (mode is "gripprobe") ProbeGrips();
+if (mode is "gaitprobe") ProbeGaits();
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures;
@@ -125,11 +128,17 @@ void CheckSave()
     system.Piloting.AddForTest(0x1234_0000_0000_0002UL, 0x1234_0000_0000_0001UL, true);
     system.Piloting.AddForTest(8UL, 0, true);
     system.Piloting.AddForTest(99UL, 0, false);
+    system.AshForTest(0x5555_0000_0000_0001UL, 123_456);
+    system.AshForTest(42UL, 7);
     byte[] first = Bytes(system);
     var loaded = new FweMeitouSystem();
     loaded.Read(new MemoryStream(first));
     Check(first.AsSpan().SequenceEqual(Bytes(loaded)), $"save: write, read, write gives the same {first.Length} bytes");
     var suits = loaded.Piloting.ForTest().OrderBy(x => x.Suit).ToList();
+    Check(loaded.Ashed.Count == 2 && loaded.Ashed[new Meitou.Simulation.LastingId(42UL)] == 7, $"save: the laser-ashed are kept ({loaded.Ashed.Count})");
+    var four = new FweMeitouSystem();
+    four.Read(new MemoryStream([4, .. first[1..]]));
+    Check(Bytes(four).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())), "save: 1.3.3's format 4 starts the mod's state fresh without throwing");
     Check(suits.Count == 2 && suits[0] == (8UL, 0UL, true, SuitPhase.Empty) && suits[1] == (0x1234_0000_0000_0002UL, 0x1234_0000_0000_0001UL, true, SuitPhase.Inside),
         $"save: a pilot inside and a lamp kept, an empty suit without a lamp not saved ({string.Join(", ", suits)})");
 
@@ -562,7 +571,7 @@ void CheckShootDown()
     loaded.Read(new MemoryStream(first));
     Check(first.AsSpan().SequenceEqual(Bytes(loaded)) && loaded.Vertibird.ForTestHull() == (321.5f, -0.3f, 0.45f) && loaded.Vertibird.ForTest().Phase == VbPhase.Crashing,
         $"shoot-down: a save while it falls keeps the phase, hull and tilt ({loaded.Vertibird.ForTestHull()})");
-    Check(first[0] == FweMeitouSystem.SaveFormat && FweMeitouSystem.SaveFormat == 4, "save: format 4 (session 4 added the hull and the fall)");
+    Check(first[0] == FweMeitouSystem.SaveFormat && FweMeitouSystem.SaveFormat == 5, "save: format 5 (format 4 added the hull and the fall, 5 the laser-ashed)");
     var three = new FweMeitouSystem();
     three.Read(new MemoryStream([3, .. first[1..]]));
     Check(Bytes(three).AsSpan().SequenceEqual(Bytes(new FweMeitouSystem())) && three.Vertibird.ForTest().Phase == VbPhase.None,
@@ -996,14 +1005,153 @@ void ProbeClips()
     }
 }
 
+// Probe (1.3.3, not a check): how the Fallout moving clips line up with the game's own leg clips in the suits' skeleton (the best shift of the
+// Fallout clip's phase by the leg joints' turns), and where each foot is lowest in the game's leg clips (against the footstep events' places).
+void ProbeGaits()
+{
+    var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(originalFolder!, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton"))));
+    string[] legs = ["Bip01 L Thigh", "Bip01 L Calf", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 L Foot", "Bip01 R Foot"];
+    int[] h = legs.Select(n => rig.Handle(n) ?? -1).ToArray();
+    Console.WriteLine("leg bones: " + string.Join(", ", legs.Zip(h, (n, x) => $"{n}#{x}")));
+
+    Quaternion[] Locals(string clip, float fraction)
+    {
+        var layer = rig.Layer(null, clip)!;
+        var sc = rig.Rent();
+        try
+        {
+            float t = (fraction - MathF.Floor(fraction)) * layer.Clip.Length;
+            sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(layer, Math.Min(t, layer.Clip.Length - 0.0001f), 1) });
+            return h.Select(b => Quaternion.Normalize(Quaternion.Inverse(sc.DerivedRotation[rig.Parent[b]]) * sc.DerivedRotation[b])).ToArray();
+        }
+        finally { rig.Return(sc); }
+    }
+
+    static float Angle(Quaternion a, Quaternion b) => 2 * MathF.Acos(Math.Min(1f, MathF.Abs(Quaternion.Dot(a, b)))) * 180 / MathF.PI;
+
+    // The two suit skeletons: the T-45 frame and its armour modules (pa_t45_actions) and the other suits' meshes (pa_t45_drive). A part skinned
+    // to the body's skeleton takes the body rig's bones by index, so a part made on the other skeleton must have the same bones in the same places.
+    var drive = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(originalFolder!, "character", "meshes", "pa_t45_drive", "pa_t45_drive.skeleton"))));
+    var actionsSk = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(originalFolder!, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton")));
+    var driveSk = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(originalFolder!, "character", "meshes", "pa_t45_drive", "pa_t45_drive.skeleton")));
+    int named = 0, moved = 0, turned = 0;
+    float worstAt = 0, worstTurn = 0; string worstAtBone = "", worstTurnBone = "";
+    foreach (var b in actionsSk.Bones)
+    {
+        var o = driveSk.Bones.FirstOrDefault(x => x.Handle == b.Handle);
+        if (o is null || o.Name != b.Name) { named++; if (named <= 5) Console.WriteLine($"skeletons: bone {b.Handle} is {b.Name} in actions, {o?.Name ?? "missing"} in drive"); continue; }
+        float dAt = Vector3.Distance(rig.BindPosition[b.Handle], drive.BindPosition[b.Handle]);
+        float dTurn = Angle(rig.BindRotationInverse[b.Handle], drive.BindRotationInverse[b.Handle]);
+        if (dAt > 0.05f) moved++;
+        if (dTurn > 0.5f) turned++;
+        if (dAt > worstAt) (worstAt, worstAtBone) = (dAt, b.Name);
+        if (dTurn > worstTurn) (worstTurn, worstTurnBone) = (dTurn, b.Name);
+    }
+    // Each bone's parent chain, and whether it lies under Bip01 Spine (the upper-body mask of the gun poses).
+    int spine = rig.Handle("Bip01 Spine") ?? -1;
+    foreach (int hb in rig.Order)
+    {
+        var chain = new List<string>();
+        bool under = false;
+        for (int x = hb; x >= 0; x = rig.Parent[x])
+        {
+            chain.Add(actionsSk.Bones.First(bb => bb.Handle == x).Name);
+            if (x == spine) under = true;
+        }
+        Console.WriteLine($"  bone {hb,2} {(under ? "upper" : "     ")} {string.Join(" < ", chain)}");
+    }
+    // The left arm's two upper-arm bones: which meshes hang on each, and how far apart each clip turns them (their skin rotations).
+    int armPa = rig.Handle("Bip01 L UpperArm_PA") ?? -1, armBip = rig.Handle("Bip01 L UpperArm") ?? -1;
+    string meshes = Path.Combine(originalFolder!, "character", "meshes");
+    foreach (var m in new[] { "pa_t45_actions/pa_t45_actions.mesh", "pa_t45_drive/pa_t45_drive.mesh", "powerarmor_t51/powerarmor_t51.mesh", "pa_modules/pa_t45_frame.mesh", "pa_modules/pa_t45_Arms.mesh", "pa_modules/pa_t45_Body.mesh", "pa_modules/pa_t60_frame.mesh", "pa_modules/pa_t60_Arms.mesh" })
+    {
+        var mesh = Meitou.Data.Ogre.OgreMeshReader.ReadFile(Path.Combine(meshes, m));
+        var all = mesh.BoneAssignments.Concat(mesh.SubMeshes.SelectMany(x => x.BoneAssignments)).ToList();
+        float onPa = all.Where(a => a.BoneIndex == armPa).Sum(a => a.Weight), onBip = all.Where(a => a.BoneIndex == armBip).Sum(a => a.Weight);
+        Console.WriteLine($"  {m}: left upper arm weight on UpperArm_PA {onPa:0}, on UpperArm {onBip:0}");
+    }
+    foreach (var clip in new[] { GunPose.ReadyClip, GunPose.RelaxedIdleClip, GunPose.RelaxedHoldClip, GunPose.WalkRelaxedClip, GunPose.RunRelaxedClip, GunPose.WalkReadyClip, GunPose.RunReadyClip, GunPose.FireSingleClip, GunPose.FireAutoClip, GunPose.ReloadClip,
+                 "walk lower", "walk upper", "jog upper", "run upper", "t45_runtime_walk", "t45_runtime_empty", "t45_runtime_occupied_left", "idle", "aimshoot" })
+    {
+        if (rig.Layer(null, clip) is not { } cl) { Console.WriteLine($"  {clip}: not in the skeleton"); continue; }
+        float worst = 0, mean = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            var sc = rig.Rent();
+            sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(cl, i / 20f * cl.Clip.Length, 1) });
+            float a = Angle(sc.DerivedRotation[armPa] * rig.BindRotationInverse[armPa], sc.DerivedRotation[armBip] * rig.BindRotationInverse[armBip]);
+            worst = Math.Max(worst, a); mean += a / 20;
+            rig.Return(sc);
+        }
+        Console.WriteLine($"  {clip}: the two left upper arms apart by {mean:0.0} deg on average, {worst:0.0} at most");
+    }
+    // The pelvis: an upper-body gun pose turns the spine in model space as its own clip has it, over the pelvis the game's legs give.
+    int pelvis = rig.Handle("Bip01 Pelvis") ?? -1;
+    var idleNames = actionsSk.Animations.Select(a => a.Name).Where(n => n.Contains("idle", StringComparison.OrdinalIgnoreCase) || n.Contains("stand", StringComparison.OrdinalIgnoreCase) || n.Contains("breath", StringComparison.OrdinalIgnoreCase)).Take(30).ToList();
+    Console.WriteLine("  idle-like clips: " + string.Join(", ", idleNames));
+    Quaternion PelvisOf(string clip, float f)
+    {
+        var sc = rig.Rent();
+        try { var l = rig.Layer(null, clip)!; sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(l, f * l.Clip.Length, 1) }); return sc.DerivedRotation[pelvis]; }
+        finally { rig.Return(sc); }
+    }
+    foreach (var fo in new[] { GunPose.ReadyClip, GunPose.RelaxedHoldClip, GunPose.WalkRelaxedClip, GunPose.RunRelaxedClip, GunPose.WalkReadyClip, GunPose.RunReadyClip })
+        foreach (var gm in idleNames.Take(6).Concat(new[] { "t45_runtime_occupied_left", "walk lower", "jog lower" }))
+        {
+            if (rig.Layer(null, gm) is null || rig.Layer(null, fo) is null) continue;
+            float mean = 0, worst = 0;
+            for (int i = 0; i < 20; i++) { float a = Angle(PelvisOf(fo, i / 20f), PelvisOf(gm, i / 20f)); mean += a / 20; worst = Math.Max(worst, a); }
+            Console.WriteLine($"  pelvis {fo} vs {gm}: {mean:0.0} deg on average, {worst:0.0} at most");
+        }
+    Console.WriteLine($"skeletons: actions {actionsSk.Bones.Count} bones, drive {driveSk.Bones.Count}; {named} differ by name or handle; bind poses: {moved} bones placed differently (worst {worstAt:0.00} units, {worstAtBone}), {turned} turned differently (worst {worstTurn:0.0} deg, {worstTurnBone})");
+    foreach (var clip in new[] { GunPose.WalkRelaxedClip, GunPose.RunRelaxedClip, GunPose.WalkReadyClip, GunPose.RunReadyClip, GunPose.ReadyClip, GunPose.RelaxedIdleClip, GunPose.RelaxedHoldClip, "walk lower", "jog lower", "run lower" })
+        Console.WriteLine($"  {clip}: actions {(rig.Layer(null, clip) is { } a ? $"{a.Clip.Length:0.00}s" : "MISSING")}, drive {(drive.Layer(null, clip) is { } d ? $"{d.Clip.Length:0.00}s" : "MISSING")}");
+
+    string[] game = ["walk lower", "jog lower", "run lower", "strafe lower", "t45_runtime_walk", "t45_runtime_jog", "t45_runtime_run"];
+    string[] fallout = [GunPose.WalkRelaxedClip, GunPose.WalkReadyClip, GunPose.RunRelaxedClip, GunPose.RunReadyClip];
+    foreach (var g in game)
+    {
+        if (rig.Layer(null, g) is not { } gl) { Console.WriteLine($"{g}: not in the skeleton"); continue; }
+        var gs = Enumerable.Range(0, 50).Select(i => Locals(g, i / 50f)).ToArray();
+        foreach (var f in fallout)
+        {
+            if (rig.Layer(null, f) is not { } fl) { Console.WriteLine($"  {f}: not in the skeleton"); continue; }
+            var fs = Enumerable.Range(0, 100).Select(i => Locals(f, i / 100f)).ToArray();
+            float Err(int shift) => (float)Enumerable.Range(0, 50).Average(i => Enumerable.Range(0, h.Length).Sum(b => Angle(gs[i][b], fs[(i * 2 + shift) % 100][b])) / h.Length);
+            var errs = Enumerable.Range(0, 100).Select(Err).ToArray();
+            int best = Array.IndexOf(errs, errs.Min());
+            Console.WriteLine($"  {g} ({gl.Clip.Length:0.00}s) vs {f} ({fl.Clip.Length:0.00}s): best shift {best / 100f:0.00} (mean {errs[best]:0.0} deg a joint), at 0: {errs[0]:0.0}, half a cycle on: {errs[(best + 50) % 100]:0.0}");
+        }
+
+        // The lowest place of each foot over the clip.
+        var sc = rig.Rent();
+        try
+        {
+            int lf = rig.Handle("Bip01 L Foot") ?? -1, rf = rig.Handle("Bip01 R Foot") ?? -1;
+            (float L, float R) low = (float.MaxValue, float.MaxValue); (float L, float R) at = (0, 0);
+            for (int i = 0; i < 100; i++)
+            {
+                sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(gl, i / 100f * gl.Clip.Length, 1) });
+                if (sc.DerivedPosition[lf].Y < low.L) { low.L = sc.DerivedPosition[lf].Y; at.L = i / 100f; }
+                if (sc.DerivedPosition[rf].Y < low.R) { low.R = sc.DerivedPosition[rf].Y; at.R = i / 100f; }
+            }
+            Console.WriteLine($"  {g}: left foot lowest at {at.L:0.00}, right foot at {at.R:0.00}");
+        }
+        finally { rig.Return(sc); }
+    }
+}
+
 // 1.3.2: power armour is heavy (owner 2026-12-17): a driven suit walks slower than a person and runs at under half a fresh person's run.
 void CheckHeavyPace()
 {
     // Greenlander (17-gamedata.quack): walk speed 15, run 70 at athletics 1 (speed min skill) to 120.
     Check(Piloting.RatedWalk < 15 && Piloting.RatedWalk > Meitou.Simulation.Bodies.Speed.StayingLowSpeed,
         $"heavypace: a suit walks at {Piloting.RatedWalk} (a person 15, the suits' race 16.07; above crouching 7)");
-    Check(Piloting.RatedRun < 70 * 0.5f && Piloting.RatedRun > Meitou.Simulation.Bodies.Speed.Minimum,
+    Check(Piloting.RatedRun < 70 * 0.6f && Piloting.RatedRun > Meitou.Simulation.Bodies.Speed.Minimum,
         $"heavypace: a suit runs at {Piloting.RatedRun} (a fresh person 70; the game's floor 11)");
+    // 1.3.3 (tester: "nudge movement speed up to 8.5"): the HUD's mph is units a second x 0.2237.
+    float mph = Piloting.RatedRun * 0.22369362f;
+    Check(MathF.Abs(mph - 8.5f) < 0.05f, $"heavypace: a suit runs at {mph:0.00} mph (asked 8.5)");
     Check(Piloting.WalkCap == Piloting.RatedWalk, $"heavypace: a suit without a core walks at the heavy walk ({Piloting.WalkCap})");
     Check(Piloting.RatedRun > Piloting.RatedWalk + 1, "heavypace: the run is above the walk (the game plays the run clip above walk + 1)");
 }
@@ -1237,6 +1385,111 @@ void CheckHold()
     }
 }
 
+// 1.3.3 (tester report 2026-12-17): the suits' moving clips in step with the legs, whole-body standing and moving poses (the frame and the
+// armour no longer split at the waist), the AER9 0.2 lower in the relaxed idle, footsteps on the legs' footfalls, the door gun letting go of the
+// fallen, laser beams ending where the bolt ends, and the line of fire blocked by the ground and by bodies on it.
+void CheckFixes133()
+{
+    // Gaits: the forward walk, jog and run layers of the legs, not their upper halves, strafing or aiming while walking.
+    Check(GunPose.GaitWalks("walk lower") == true && GunPose.GaitWalks("t45_runtime_walk") == true && GunPose.GaitWalks("jog lower") == false
+          && GunPose.GaitWalks("run lower") == false && GunPose.GaitWalks("walk upper") is null && GunPose.GaitWalks("strafe lower") is null
+          && GunPose.GaitWalks("aimwalk lower") is null && GunPose.GaitWalks("idle_stand_normal") is null,
+        "fixes133: the forward gaits are walk, jog and run lower");
+    Check(GunPose.MovingClip(false, [("walk lower", 0.9f), ("walk upper", 0.9f), ("jog lower", 0.1f)], null) == GunPose.WalkRelaxedClip
+          && GunPose.MovingClip(false, [("walk lower", 0.1f), ("jog lower", 0.9f)], null) == GunPose.RunRelaxedClip
+          && GunPose.MovingClip(true, [("walk lower", 0.9f)], null) == GunPose.WalkReadyClip
+          && GunPose.MovingClip(true, [("jog lower", 0.9f)], null) == GunPose.RunReadyClip
+          && GunPose.MovingClip(false, [("strafe lower", 1f)], null) is null,
+        "fixes133: walking plays the original's walk, jogging and running its run (relaxed or ready); strafing none");
+    Check(GunPose.MovingClip(false, [("walk lower", 0.45f), ("jog lower", 0.55f)], GunPose.WalkRelaxedClip) == GunPose.WalkRelaxedClip
+          && GunPose.MovingClip(false, [("walk lower", 0.3f), ("jog lower", 0.7f)], GunPose.WalkRelaxedClip) == GunPose.RunRelaxedClip
+          && GunPose.MovingClip(false, [("walk lower", 0.55f), ("jog lower", 0.45f)], GunPose.RunRelaxedClip) == GunPose.RunRelaxedClip,
+        "fixes133: where the gaits cross the clip holds until the other clearly leads");
+
+    // In step: the share of the heaviest gait layer's cycle; the run lands 0.04 of a cycle before the jog.
+    float LengthOf(string name) => name switch { "walk lower" => 1.6f, "jog lower" => 1.2f, "run lower" => 1f, _ => 0 };
+    var walkShare = GunPose.SyncedShare([("walk lower", 0.8f, 0.9f), ("walk upper", 0.1f, 0.9f)], LengthOf, GunPose.WalkRelaxedClip);
+    var jogShare = GunPose.SyncedShare([("jog lower", 0.6f, 0.8f), ("walk lower", 0.2f, 0.2f)], LengthOf, GunPose.RunRelaxedClip);
+    var wrapShare = GunPose.SyncedShare([("jog lower", 0.024f, 1f)], LengthOf, GunPose.RunReadyClip);
+    Check(walkShare is { } w && MathF.Abs(w - 0.5f) < 1e-4f && jogShare is { } j && MathF.Abs(j - (0.5f - GunPose.JogLead)) < 1e-4f
+          && wrapShare is { } r && MathF.Abs(r - (1 + 0.02f - GunPose.JogLead)) < 1e-4f
+          && GunPose.SyncedShare([("strafe lower", 0.3f, 1f)], LengthOf, GunPose.WalkRelaxedClip) is null,
+        $"fixes133: the moving clip stands where the legs are in their step (walk {walkShare:0.000}, jog {jogShare:0.000}, past the loop {wrapShare:0.000})");
+
+    // The moving clips' lengths in both suit skeletons.
+    if (originalFolder is { } folder)
+        foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive" })
+        {
+            var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(Path.Combine(folder, "character", "meshes", file, file + ".skeleton"))));
+            foreach (var clip in new[] { GunPose.WalkRelaxedClip, GunPose.RunRelaxedClip, GunPose.WalkReadyClip, GunPose.RunReadyClip })
+            {
+                float length = rig.Layer(null, clip)?.Clip.Length ?? -1;
+                Check(MathF.Abs(length - GunPose.MovingLength(clip)) < 0.02f, $"fixes133: {file}: {clip} lasts {length:0.00} s");
+            }
+        }
+
+    // Moving forward the whole body plays the moving clip in step (no Fallout torso twisted on the game's hips); lowering the gun on the move
+    // and other ways of moving keep the upper-body hold; standing with the gun ready takes the whole body.
+    var moving = GunPose.RelaxedState(false, false, 0, 0, double.NegativeInfinity, 10, GunPose.WalkRelaxedClip);
+    var lowering = GunPose.RelaxedState(false, false, 9.5, 0, 9.5, 10, GunPose.WalkRelaxedClip);
+    var strafing = GunPose.RelaxedState(false, false, 0, 0, double.NegativeInfinity, 10, null);
+    var heavy = GunPose.RelaxedState(true, false, 0, 0, double.NegativeInfinity, 10, GunPose.RunReadyClip);
+    Check(moving is { Clip: GunPose.WalkRelaxedClip, WholeBody: true, Synced: true } && lowering is { Clip: GunPose.RelaxedHoldClip, WholeBody: false, Synced: false }
+          && strafing is { Clip: GunPose.RelaxedHoldClip, Synced: false } && heavy is { Clip: GunPose.RunReadyClip, WholeBody: true, Synced: true },
+        "fixes133: moving forward plays the walk or run in step over the whole body; lowering on the move and strafing keep the hold");
+    var basePose = GunPose.BasePose(moving, 100, 0.25f);
+    Check(basePose is { } bp && bp.Animation == GunPose.WalkRelaxedClip && MathF.Abs(bp.Time - 0.4f) < 1e-4f,
+        $"fixes133: the base layer under a moving pose is its clip at the legs' share ({basePose?.Time:0.000} s)");
+
+    // The AER9 sits 0.2 lower in the relaxed idle, and eases between the two holds as the pose crossfades.
+    Check(GunPose.IdleShift.Keys.SequenceEqual(GunPose.HoldShift.Keys) && GunPose.IdleShift.Keys.All(k => Vector3.Distance(GunPose.IdleShift[k], GunPose.HoldShift[k] + new Vector3(0.2f, 0, 0)) < 1e-5f),
+        "fixes133: in the relaxed idle the laser rifle sits 0.2 lower than its lifted hold (its +x is down)");
+    var who = new Meitou.Simulation.CharacterId(77, 1);
+    List<GunPose.Lifted> none = [];
+    float e0 = GunPose.Ease(who, none, false, 10), e1 = GunPose.Ease(who, none, true, 10 + GunPose.CrossFade / 2), e2 = GunPose.Ease(who, none, true, 10 + GunPose.CrossFade * 2),
+          e3 = GunPose.Ease(who, none, false, 10 + GunPose.CrossFade * 2 + GunPose.CrossFade / 4);
+    Check(e0 == 0 && MathF.Abs(e1 - 0.5f) < 0.01f && e2 == 1 && MathF.Abs(e3 - 0.75f) < 0.01f, $"fixes133: the hold eases over the crossfade ({e0:0.00}, {e1:0.00}, {e2:0.00}, {e3:0.00})");
+    var high = GunPose.HeldOffset(Quaternion.Identity, Vector3.Zero, null, GunPose.HoldShift["5200112-Kenshi_Nora.mod"]);
+    var low = GunPose.HeldOffset(Quaternion.Identity, Vector3.Zero, null, GunPose.IdleShift["5200112-Kenshi_Nora.mod"]);
+    var half = Matrix4x4.Lerp(high, low, 0.5f);
+    Check(Vector3.Distance(half.Translation, (high.Translation + low.Translation) / 2) < 1e-5f, "fixes133: half way between the holds is half the shift");
+
+    // Footsteps on the legs' footfalls: the shares passed between two frames, across the loop too, at most two.
+    float[] falls = [0.28f, 0.8f];
+    Check(Sounds.Passed(falls, 0.2f, 0.3f) == 1 && Sounds.Passed(falls, 0.3f, 0.7f) == 0 && Sounds.Passed(falls, 0.7f, 0.29f) == 2
+          && Sounds.Passed(falls, 0.9f, 0.1f) == 0 && Sounds.Passed(falls, 0.28f, 0.28f) == 0 && Sounds.Passed(falls, 0.79f, 0.8f) == 1,
+        "fixes133: a footstep sounds when the legs pass a footfall");
+    Check(Sounds.Footfalls(null).Count == 0, "fixes133: no data, no footfalls (the old stride stands)");
+
+    // The door gun lets go of the fallen.
+    Check(Vertibird.Down(null), "fixes133: a missing target is down");
+
+    // The ground blocks a shot when met nearer than the target by more than the margin.
+    var me = Vector3.Zero; var them = new Vector3(0, 0, 300);
+    Check(LineOfFire.GroundBlocks(me, them, new Vector3(0, 20, 150)) && !LineOfFire.GroundBlocks(me, them, new Vector3(0, 5, 290))
+          && !LineOfFire.GroundBlocks(me, them, new Vector3(0, 5, 400)),
+        "fixes133: a ridge half way blocks the shot; the slope at the target's feet and the ground behind it do not");
+    Check(LineOfFire.Target() is not null, "fixes133: the game's line of fire (CombatSystem.FireDecision) is there to patch");
+
+    // The beam's hull test is the game's own.
+    var hitHull = HarmonyLib.AccessTools.Method(typeof(Meitou.Simulation.Combat.CombatSystem), "HitHull");
+    int agree = 0, cases = 0;
+    var rng = new Random(133);
+    for (int i = 0; i < 2000 && hitHull is not null; i++)
+    {
+        var from = new Vector3(rng.NextSingle() * 200 - 100, rng.NextSingle() * 30, rng.NextSingle() * 200 - 100);
+        var seg = new Vector3(rng.NextSingle() * 400 - 200, rng.NextSingle() * 20 - 10, rng.NextSingle() * 400 - 200);
+        var feet = new Vector3(rng.NextSingle() * 100 - 50, 0, rng.NextSingle() * 100 - 50);
+        var hh = new Vector3(4 + rng.NextSingle() * 6, 4 + rng.NextSingle() * 6, 4 + rng.NextSingle() * 6);
+        object?[] argsHit = [from, seg, feet, hh, 0f];
+        bool theirs = (bool)hitHull.Invoke(null, argsHit)!;
+        bool ours = LaserFx.HitHull(from, seg, feet, hh, out float t);
+        cases++;
+        if (theirs == ours && (!ours || MathF.Abs(t - (float)argsHit[4]!) < 1e-6f)) agree++;
+    }
+    Check(hitHull is not null && agree == cases, $"fixes133: the beam's body test agrees with the game's ({agree} of {cases})");
+}
+
 // 1.3.2 investigation: each gun's grip (the vertices below its barrel line, around the trigger) against the right palm in the ready pose.
 void ProbeGrips()
 {
@@ -1376,6 +1629,179 @@ void ProbeRefClips()
         Console.WriteLine($"== {file}: {refs.Count} of {skel.Animations.Count} clips are the reference pose (every turn under 2 deg): " + string.Join(" | ", refs));
     }
 }
+// 1.4 (tester reports 2026-12-17): the AER9 0.1 lower and the fusion core 0.05 higher, the English text, the item icons from the original's
+// folders, the heavy guns' own clips (decoded from the original's DLL), the spinning barrels, the gatling laser's rate, the X-01's lit eyes, and
+// lasers turning the dead to ash.
+void CheckFixes14()
+{
+    Check(Near(SuitLook.CorePose.Translation.Y, 15.67f), $"fixes14: the fusion core sits 0.05 higher than the original's 15.62 ({SuitLook.CorePose.Translation.Y:0.00})");
+    Check(GunPose.HoldShift["5200112-Kenshi_Nora.mod"] == new Vector3(-0.7f, 0, 0) && GunPose.IdleShift["5200112-Kenshi_Nora.mod"] == new Vector3(-0.5f, 0, 0),
+        "fixes14: the AER9 sits 0.1 lower than 1.3.3 (lifted 0.7 in the hands, 0.5 in the relaxed idle)");
+    Check(Translation.Hash("T-45 \u5934\u76D4") == 0xA886A4A7u, "fixes14: the text hash is the table maker's (FNV-1a over UTF-16)");
+    Check(FireRate.Interval(2.5f, 0, 1 / 30f) == RangedFormulas.SteadyAim && FireRate.Interval(6.5f, 0, 1 / 30f) is > 0.15f and < 0.16f,
+        "fixes14: the gatling laser waits 1/6.5 s between shots, the game's 0.4 s at 2.5 or under");
+    {
+        // 30 seconds of the aim step at 30 ticks a second: the shots come at the set rate on average.
+        float steady = 0, dt = 1 / 30f;
+        int shots = 0;
+        for (int tick = 0; tick < 900; tick++)
+        {
+            float before = steady;
+            if (steady > 0) { steady -= dt; if (steady > 0) continue; }
+            shots++;
+            steady = FireRate.Interval(6.5f, before, dt);
+        }
+        Check(Math.Abs(shots - 6.5 * 30) <= 2, $"fixes14: 30 s at 30 ticks a second fire {shots} shots (6.5 a second: 195)");
+    }
+    var (a1, s1) = Barrels.Step(0, 0, true, 0.25f, 2.5f);
+    var (_, s2) = Barrels.Step(a1, 1, false, 0.8f, 2.5f);
+    Check(MathF.Abs(s1 - 0.5f) < 1e-4f && MathF.Abs(a1 - 0.3125f) < 1e-4f && MathF.Abs(s2 - 0.5f) < 1e-4f,
+        $"fixes14: the barrels spin up in {Barrels.SpinUp} s and run down in {Barrels.RunDown} s ({s1:0.00}, {a1:0.000} turns, {s2:0.00})");
+
+    if (originalFolder is not { } folder || !Directory.Exists(folder))
+    {
+        Check(false, $"fixes14: the original's folder was not found ({Original.Why}; give --original=<folder>)");
+        return;
+    }
+
+    var mod = Meitou.Data.Fcs.FcsReader.ReadFile(Path.Combine(folder, "FO4Commonwealth.mod"));
+    var byId = new Dictionary<string, Meitou.Data.Fcs.FcsRecord>(StringComparer.Ordinal);
+    foreach (var r in mod.Records) if (r.StringId.Length > 0) byId[r.StringId] = r;
+
+    // The English text: every entry's record holds the Chinese it was made from; no Chinese is left in what a player sees.
+    int matched = 0, missing = 0, changed = 0;
+    var covered = new HashSet<(string, string)>();
+    foreach (var (id, field, of, _) in EnglishText.Table)
+    {
+        covered.Add((id, field));
+        if (!byId.TryGetValue(id, out var r)) { missing++; continue; }
+        string now = field.Length == 0 ? r.Name : r.Strings.GetValueOrDefault(field) ?? "";
+        if (Translation.Matches(now, of, out _)) matched++;
+        else changed++;
+    }
+    Check(matched == EnglishText.Count && missing == 0 && changed == 0, $"fixes14: {matched} of {EnglishText.Count} English strings match the original's Chinese ({missing} records missing, {changed} changed)");
+    static bool Chinese(string text) => text.Any(ch => ch is >= '\u3000' and <= '\u9FFF' or >= '\uFF00' and <= '\uFFEF');
+    string[] shown = ["Armour", "Crossbow", "Item", "Race", "Character", "Faction", "NewGameStartoff", "SquadTemplate"];
+    var left = new List<string>();
+    foreach (var r in mod.Records)
+    {
+        string type = r.RecordType.ToString();
+        bool show = shown.Contains(type) || r.Type is 47 or 50 || type == "DialogueLine";
+        if (!show || r.StringId.Length == 0) continue;
+        if (type != "DialogueLine" && Chinese(r.Name) && !covered.Contains((r.StringId, ""))) left.Add($"{r.StringId} name");
+        foreach (var (key, value) in r.Strings)
+            if (Chinese(value) && !covered.Contains((r.StringId, key)) && (type != "DialogueLine" || key == "text0")) left.Add($"{r.StringId} {key}");
+    }
+    Check(left.Count == 0, $"fixes14: no Chinese left in shown records ({(left.Count == 0 ? "none" : left.Count + ": " + string.Join(", ", left.Take(6)))})");
+
+    // The icons: every record of the original whose icon is a file (not drawn from its mesh) finds it in the original's folder.
+    IconFiles.Folder = folder;
+    IconFiles.Reset();
+    int statics = 0, found = 0;
+    var notFound = new List<string>();
+    foreach (var r in mod.Records)
+    {
+        string type = r.RecordType.ToString();
+        if (type is not ("Armour" or "Crossbow" or "Item")) continue;
+        bool renders = r.Bools.GetValueOrDefault("auto icon image", type is "Item" or "Crossbow");
+        string icon = r.Filenames.GetValueOrDefault("icon") ?? "";
+        if (renders || icon.Trim().Length == 0) continue;
+        statics++;
+        if (IconFiles.Locate(icon) is { } file && File.Exists(file)) found++;
+        else notFound.Add($"{r.StringId} {icon}");
+    }
+    Check(statics > 500 && found == statics, $"fixes14: {found} of {statics} item icons found in the original's folder{(notFound.Count == 0 ? "" : ": not " + string.Join(", ", notFound.Take(5)))}");
+
+    // Laser guns: the crossbows whose bolt is the laser pulse.
+    var lasers = mod.Records.Where(r => r.RecordType.ToString() == "Crossbow" && LaserFx.IsLaser(r.Filenames.GetValueOrDefault("live ammo"))).Select(r => r.StringId).ToHashSet();
+    Check(lasers.SetEquals(["5200112-Kenshi_Nora.mod", "110-FO4HeavyWeapons.mod"]), $"fixes14: the laser guns are the AER9 and the gatling laser ({string.Join(", ", lasers)})");
+
+    // The heavy clips: decoded from the DLL, the rifle's own clip decoded the same way matches the skeleton file's (the whole conversion).
+    string dll = Path.Combine(folder, HeavyClips.DllPath);
+    var wanted = HeavyClips.Guns.SelectMany(g => HeavyClips.Parts.Select(p => HeavyClips.Clip(g.Gun, p))).Append(GunPose.ReadyClip).ToList();
+    string why = "missing";
+    var clips = File.Exists(dll) ? HeavyClips.ReadClips(dll, wanted, HeavyClips.Bones.Length, out why) : null;
+    Check(clips is { Count: 17 }, $"fixes14: {clips?.Count ?? 0} clips read from {HeavyClips.DllPath} ({(clips is null ? "not read: " + why : string.Join(", ", clips.Take(3).Select(c => $"{c.Name} {c.Count} frames {c.Length:0.00} s")))} ...)");
+    if (clips is null) return;
+    string actionsPath = Path.Combine(folder, "character", "meshes", "pa_t45_actions", "pa_t45_actions.skeleton");
+    var skel = Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(actionsPath));
+    Check(skel.Bones.Count == 61 && HeavyClips.Bones.Select((n, i) => skel.Bones.FirstOrDefault(b => b.Handle == i)?.Name == n).All(x => x),
+        "fixes14: the DLL's bone order is pa_t45_actions.skeleton's handles");
+    var rifle = clips.First(c => c.Name == GunPose.ReadyClip) with { Name = "fwecheck_rifle" };
+    int added = HeavyClips.Add(skel, [.. clips.Where(c => c.Name != GunPose.ReadyClip), rifle]);
+    Check(added == 17, $"fixes14: {added} clips added to the suit skeleton");
+    var rig = new Meitou.Data.Characters.SkeletonRig(skel);
+    float worst = 0, worstAt = 0;
+    foreach (float t in new[] { 0f, 1f, 3.3f, 6f })
+    {
+        var a = rig.Rent(); var b = rig.Rent();
+        a.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, GunPose.ReadyClip)!, t, 1) });
+        b.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, "fwecheck_rifle")!, t, 1) });
+        for (int h = 0; h < rig.BoneCount; h++)
+        {
+            float deg = 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(a.DerivedRotation[h]), Quaternion.Normalize(b.DerivedRotation[h]))), 0, 1)) * 180 / MathF.PI;
+            if (deg > worst) (worst, worstAt) = (deg, t);
+        }
+        rig.Return(a); rig.Return(b);
+    }
+    Check(worst < 1f, $"fixes14: the rifle's ready clip decoded from the DLL matches the skeleton file's within {worst:0.00} deg (worst at {worstAt} s)");
+    foreach (var (gun, _) in HeavyClips.Guns)
+    {
+        var walk = rig.Layer(null, HeavyClips.Clip(gun, "WPNWalkForwardReady"))?.Clip.Length ?? 0;
+        var run = rig.Layer(null, HeavyClips.Clip(gun, "WPNRunForwardRelaxed"))?.Clip.Length ?? 0;
+        Check(MathF.Abs(walk - GunPose.MovingLength(HeavyClips.Clip(gun, "WPNWalkForwardReady"))) < 0.02f && MathF.Abs(run - GunPose.MovingLength(HeavyClips.Clip(gun, "WPNRunForwardRelaxed"))) < 0.02f,
+            $"fixes14: {gun}: the walk ({walk:0.00} s) and run ({run:0.00} s) last as GunPose expects");
+
+        // The grip: with the quarter turn the gun's barrel points ahead in the gun's ready clip, as in the rifle's.
+        var sc = rig.Rent();
+        sc.PoseDerived(null, new[] { new Meitou.Data.Characters.ActiveLayer(rig.Layer(null, HeavyClips.Clip(gun, "WPNIdleReady"))!, 0, 1) });
+        int hand = rig.Handle("tag_righthand") ?? -1;
+        var handTurn = sc.DerivedRotation[hand];
+        rig.Return(sc);
+        var point = Meitou.Data.Characters.PhysicsAttachmentFile.ReadFile(Path.Combine(folder, "character", "meshes", "pa_modules", "pa_melee.phs"))
+            .Actors.First(a => a.Name == "hands");
+        var (_, held) = point.Offset(point.Points[0]);
+        var gunTurn = Quaternion.Normalize(handTurn * GunPose.GripTurn * held);
+        var (ahead, down) = (Vector3.Transform(Vector3.UnitY, gunTurn), Vector3.Transform(Vector3.UnitX, gunTurn));
+        Check(ahead.Z > 0.8f && down.Y < -0.7f, $"fixes14: {gun}: in its ready clip the hands point holds the gun barrel ahead ({ahead.X:0.00} {ahead.Y:0.00} {ahead.Z:0.00}), grip down ({down.Y:0.00})");
+    }
+
+    // The clip sets.
+    HeavyClips.Read = clips;
+    HeavyClips.On = true;
+    var heavy = GunPose.SetFor("110-FO4HeavyWeapons.mod");
+    Check(heavy.Heavy && heavy.Ready == "pa_rifle_GatlingLaser_WPNIdleReady" && GunPose.SetFor("5200112-Kenshi_Nora.mod") == GunPose.Rifle
+          && GunPose.SetFor("100-FO4HeavyWeapons.mod").Ready == "pa_rifle_Minigun_WPNIdleReady",
+        "fixes14: the gatling laser and the minigun take their own sets, the AER9 the rifle's");
+    var still = GunPose.RelaxedState(true, true, 0, 0, double.NegativeInfinity, 10, null, heavy);
+    var lowering = GunPose.RelaxedState(true, true, 9.5, 0, 9.5, 10, null, heavy);
+    var walking = GunPose.RelaxedState(true, false, 0, 0, double.NegativeInfinity, 10, GunPose.MovingClip(false, [("walk lower", 0.9f)], null, heavy), heavy);
+    Check(still is { Clip: "pa_rifle_GatlingLaser_WPNIdleReady_to_Relaxed", Loop: false, WholeBody: true } && lowering.Clip == still.Clip && lowering.Start == 9.5
+          && walking is { Clip: "pa_rifle_GatlingLaser_WPNWalkForwardRelaxed", Synced: true, WholeBody: true },
+        $"fixes14: out of combat a gatling laser is lowered and held lowered ({still.Clip}), and carried walking ({walking.Clip})");
+    HeavyClips.On = false;
+    HeavyClips.Read = null;
+
+    // The rotors: receiver and rotor (moved by its offset) together are the whole gun's box.
+    foreach (var g in Barrels.Guns)
+    {
+        var whole = MeshBounds(Path.Combine(folder, g.Whole));
+        var receiver = MeshBounds(Path.Combine(folder, g.Receiver));
+        var rotor = MeshBounds(Path.Combine(folder, g.Rotor));
+        bool ok = whole is { } w && receiver is { } rc && rotor is { } ro
+                  && Vector3.Distance(Vector3.Min(rc.Min, ro.Min + g.Offset), w.Min) < 0.01f && Vector3.Distance(Vector3.Max(rc.Max, ro.Max + g.Offset), w.Max) < 0.01f
+                  && MathF.Abs(ro.Min.X + ro.Max.X) < 0.01f && MathF.Abs(ro.Min.Z + ro.Max.Z) < 0.01f;
+        Check(ok, $"fixes14: {g.Whole}: receiver and rotor at its offset make the whole gun, the rotor turning about its own y");
+    }
+
+    // The X-01's eyes: on the helmet, one each side, looking out ahead.
+    var helmet = MeshBounds(Path.Combine(folder, "character", "meshes", "pa_modules", "pa_x01_Helmet.mesh"));
+    var eyes = LensTracker.Eyes["X-01"];
+    Check(helmet is { } hb && eyes.Length == 2 && eyes.All(e => e.Centre.X > hb.Min.X && e.Centre.X < hb.Max.X && e.Centre.Y > hb.Min.Y && e.Centre.Y < hb.Max.Y && e.Facing.Z > 0.3f)
+          && eyes[0].Centre.X * eyes[1].Centre.X < 0 && LensTracker.Helmets.Values.Any(h => h.Name == "X-01"),
+        "fixes14: the X-01's two lit eyes sit on its helmet, one each side, looking out ahead");
+}
+
 
 // 1.3.2 investigation: the clips the game itself plays on a suit while it shoots (aimshoot, shoot and the rest), the hip bone's travel in
 // each, and where Bip01 hangs (only a root bone's position is taken from a pose modifier; every other bone keeps the game's own travel).
@@ -1418,4 +1844,3 @@ sealed class FakeGround(Func<float, float, float> height, Func<float, float, boo
 
     public bool AwaitsMesh(float x, float z) => awaits(x, z);
 }
-

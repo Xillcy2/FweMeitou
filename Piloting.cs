@@ -289,8 +289,12 @@ internal sealed class Piloting(FweMeitouSystem owner)
     /// 43 to 44, about 10 mph). 1.3.2 (owner 2026-12-17: "the power armors should have slower walk speeds due to them being heavy"): 33, about
     /// 7.5 mph, under half what a fresh Greenlander runs (70 at athletics 1, race "speed min skill"). The game advances a moving clip by the
     /// distance moved (AnimationSystem: MoveSpeed clips by speed, synced ones by phase), so the slower suit takes slower strides, not sliding ones.
+    /// 1.3.3 (tester request 2026-12-17: "nudge movement speed up to 8.5"): 38, 8.5 mph (the HUD's mph = units a second x 0.2237). At 33 and at
+    /// 38 alike the legs play the game's "jog lower" (walk lower fades out by 40, run lower starts at 45). The footsteps that sounded out of
+    /// step were the port's own power armour steps, which came every 13 units walked whatever the legs did (now on the legs' own footfalls,
+    /// <see cref="Sounds.Footsteps"/>).
     /// </summary>
-    internal const float RatedRun = 33;
+    internal const float RatedRun = 38;
 
     /// <summary>
     /// A driven suit's walk (units a second; 1.3.2, the same owner ask): 11, three quarters of a person's walk (Greenlander 15). The power
@@ -461,7 +465,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
         });
         RatedEffect = c.AddStatusEffect(new StatusEffect("fwe.suit.rated", "Power armour: heavy")
         {
-            Description = "A heavy frame: it walks slower than a person and runs no faster than about 7.5 mph, in a fight too. Off in the mod's settings.",
+            Description = "A heavy frame: it walks slower than a person and runs no faster than about 8.5 mph, in a fight too. Off in the mod's settings.",
             Tone = StatusEffectTone.Neutral,
             Terms = [new(ModifierTarget.Of(BodyNumber.RunSpeed), ModifierOp.Set, RatedRun), new(ModifierTarget.Of(BodyNumber.WalkSpeed), ModifierOp.Set, RatedWalk)],
             Tags = ["fwe", "power-armour"],

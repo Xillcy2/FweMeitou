@@ -37,6 +37,20 @@ internal static class Hooks
             Postfix: new HarmonyMethod(typeof(GunPose), nameof(GunPose.DrawnPostfix))),
         new("the laser rifle held higher in a suit's hands", "Meitou.Game.Rendering.Characters.CharacterContent.AttachToBone(CharacterAsset, AssetPart, CharacterAppearance, CharacterPart, SkeletonRig, LimbHide?)",
             GunPose.AttachTarget, Postfix: new HarmonyMethod(typeof(GunPose), nameof(GunPose.AttachPostfix))),
+        new("heavy gun clips", "Meitou.Data.Ogre.OgreSkeletonReader.Read(byte[])", HeavyClips.ReadTarget,
+            Postfix: new HarmonyMethod(typeof(HeavyClips), nameof(HeavyClips.ReadPostfix))),
+        new("item icons from the original's folders", "Meitou.Data.Gameplay.ItemIcons.Choose(string, string, string, bool)", IconFiles.Target,
+            Postfix: new HarmonyMethod(typeof(IconFiles), nameof(IconFiles.Postfix))),
+        new("spinning barrels", "Meitou.Data.Characters.CharacterAppearance.Build(GameDatabase, string, string, CharacterOptions?)", SuitLook.AddWornTarget,
+            Postfix: new HarmonyMethod(typeof(Barrels), nameof(Barrels.BuildPostfix))),
+        new("spinning barrels on the gun", "Meitou.Game.Rendering.Characters.CharacterContent.AttachToBone(CharacterAsset, AssetPart, CharacterAppearance, CharacterPart, SkeletonRig, LimbHide?)",
+            GunPose.AttachTarget, Postfix: new HarmonyMethod(typeof(Barrels), nameof(Barrels.AttachPostfix))),
+        new("spinning barrels when drawn", "Meitou.Game.Host.WorldSync.CharacterFeed.Drawn(CharacterSnapshot, ...)", Barrels.DrawnTarget,
+            Postfix: new HarmonyMethod(typeof(Barrels), nameof(Barrels.DrawnPostfix))),
+        new("gatling laser fire rate", "Meitou.Simulation.Combat.CombatSystem.Aim(World, int, int, ref CombatSlot, CharacterCold, EffectBuffer, Vector3, int, float)",
+            FireRate.Target, Prefix: new HarmonyMethod(typeof(FireRate), nameof(FireRate.Prefix)), Postfix: new HarmonyMethod(typeof(FireRate), nameof(FireRate.Postfix))),
+        new("ranged fighters need a clear shot", "Meitou.Simulation.Combat.CombatSystem.FireDecision(World, int, int, int, LineMet)", LineOfFire.Target,
+            Postfix: new HarmonyMethod(typeof(LineOfFire), nameof(LineOfFire.Postfix))),
     ];
 
     /// <summary>

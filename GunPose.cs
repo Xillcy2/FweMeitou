@@ -42,6 +42,45 @@ internal sealed class GunPose : IPoseModifier
     internal const string RelaxedIdleClip = "pa_rifle_PoseA_Idle1", RelaxedHoldClip = "pa_rifle_WPNIdleReady_to_Relaxed";
 
     /// <summary>
+    /// 1.3.3: moving with the gun, the upper body plays the original's own walking and running rifle clips (out of combat the relaxed ones, with
+    /// the gun out the ready ones), in step with the legs the game draws. Before, it held one still frame: arms, torso and head "locked in
+    /// place" while the legs walked (tester report 2026-12-17).
+    /// </summary>
+    internal const string WalkRelaxedClip = "pa_rifle_WPNWalkForwardRelaxed", RunRelaxedClip = "pa_rifle_WPNRunForwardRelaxed",
+        WalkReadyClip = "pa_rifle_WPNWalkForwardReady", RunReadyClip = "pa_rifle_WPNRunForwardReady";
+
+    /// <summary>
+    /// 1.4: the clips one gun is held with. The rifle set is the original's rifle clips (every gun up to 1.3.3); the minigun and the gatling
+    /// laser have their own heavy-gun sets (<see cref="HeavyClips"/>, tester report 2026-12-17: "it needs to use the heavy gun animation"),
+    /// which have no relaxed idle loop (<see cref="RelaxedIdle"/> null): standing relaxed, the suit holds the end of the lowering clip.
+    /// </summary>
+    internal sealed record ClipSet(string Name, string Ready, string FireSingle, string FireAuto, string Reload, string? RelaxedIdle, string RelaxedHold,
+        string WalkRelaxed, string RunRelaxed, string WalkReady, string RunReady)
+    {
+        internal bool Heavy => RelaxedIdle is null;
+    }
+
+    internal static readonly ClipSet Rifle = new("rifle", ReadyClip, FireSingleClip, FireAutoClip, ReloadClip, RelaxedIdleClip, RelaxedHoldClip,
+        WalkRelaxedClip, RunRelaxedClip, WalkReadyClip, RunReadyClip);
+
+    static readonly ConcurrentDictionary<string, ClipSet> s_heavySets = new();
+
+    /// <summary>
+    /// A heavy gun's set (its clip names: <c>pa_rifle_&lt;gun&gt;_WPN...</c>).
+    /// </summary>
+    internal static ClipSet HeavySet(string gun) => s_heavySets.GetOrAdd(gun, g => new ClipSet(g,
+        HeavyClips.Clip(g, "WPNIdleReady"), HeavyClips.Clip(g, "WPNFireAutoReady"), HeavyClips.Clip(g, "WPNFireAutoReady"), HeavyClips.Clip(g, "WPNReload"),
+        null, HeavyClips.Clip(g, "WPNIdleReady_to_Relaxed"),
+        HeavyClips.Clip(g, "WPNWalkForwardRelaxed"), HeavyClips.Clip(g, "WPNRunForwardRelaxed"), HeavyClips.Clip(g, "WPNWalkForwardReady"),
+        HeavyClips.Clip(g, "WPNRunForwardReady")));
+
+    /// <summary>
+    /// The set a suit's gun is held with: its own heavy set when the original's clips were read and the setting is on, else the rifle set.
+    /// </summary>
+    internal static ClipSet SetFor(string gunRecord) =>
+        Options.Current.HeavyClips && HeavyClips.On && HeavyClips.GunOf(gunRecord) is { } gun && HeavyClips.Has(gun) ? HeavySet(gun) : Rifle;
+
+    /// <summary>
     /// The driven suits whose gun the renderer draws in the hands although the game has it put away (set by <see cref="Frame"/>, replaced whole;
     /// read by <see cref="DrawnPostfix"/> on the host's thread).
     /// </summary>
@@ -65,7 +104,7 @@ internal sealed class GunPose : IPoseModifier
     /// last drawn. Before, every switch faded in from the game's own pose: the suit flashed through Kenshi's walk or the melee swing's end
     /// for a moment (tester report 2026-12-17: "jerks into the reference pose", "do not flow into each other").
     /// </summary>
-    const double CrossFade = 0.25, AimHold = 0.5;
+    internal const double CrossFade = 0.25, AimHold = 0.5;
 
     /// <summary>
     /// The Meitou aiming record and the suits' clip under it.
@@ -88,9 +127,17 @@ internal sealed class GunPose : IPoseModifier
 
     /// <summary>
     /// One suit's pose now: the clip, from when (real seconds), looping or not, a fixed share of it (a reload that follows the game's), the whole
-    /// body or the upper body, and when the gun came out (the blend).
+    /// body or the upper body, when the gun came out (the blend), and (1.3.3) whether the clip keeps step with the game's legs (a moving clip:
+    /// its time is the leg layer's share of its cycle, see <see cref="SyncedShare"/>).
     /// </summary>
-    internal sealed record State(Kind Kind, string Clip, double Start, bool Loop, float? Share, bool WholeBody, double Begin);
+    internal sealed record State(Kind Kind, string Clip, double Start, bool Loop, float? Share, bool WholeBody, double Begin, bool Synced = false,
+        string? Steady = null)
+    {
+        /// <summary>
+        /// 1.4: the steady clip under a shot or a reload (the legs and hips; the gun's set's ready clip).
+        /// </summary>
+        internal string SteadyClip => Steady ?? ReadyClip;
+    }
 
     static readonly ConcurrentDictionary<CharacterId, State> s_states = new();
 
@@ -165,7 +212,7 @@ internal sealed class GunPose : IPoseModifier
         FweMeitouMod.Context?.Log($"trace {Now:0.000} [{id.Slot}.{id.Generation}] {what}");
     }
 
-    internal static string Status() => $"gun poses {(Options.Current.GunPoses ? "on" : "off")}: {s_states.Count} suits now, {Posed} poses given, {BasesReplaced} steady bases, {Blends} blends, {GunsLifted} gun parts lifted in the hands"
+    internal static string Status() => $"gun poses {(Options.Current.GunPoses ? "on" : "off")}: {s_states.Count} suits now, {Posed} poses given, {BasesReplaced} steady bases, {Blends} blends, {GunsLifted} gun parts lifted in the hands ({LiftsMoved} eased); heavy gun clips {(Options.Current.HeavyClips && HeavyClips.On ? "on" : "off")}: {HeavyClips.Note}, added to {HeavyClips.Injected} skeletons"
                                        + (s_missing.IsEmpty ? "" : $", clips missing: {string.Join(", ", s_missing.Keys)}");
 
     /// <summary>
@@ -179,6 +226,7 @@ internal sealed class GunPose : IPoseModifier
             if (!s_states.IsEmpty) s_states.Clear();
             if (!s_base.IsEmpty) s_base.Clear();
             if (!s_live.IsEmpty) s_live.Clear();
+            if (!s_idleMix.IsEmpty) s_idleMix.Clear();
             if (Watched.Count > 0) Watched = new HashSet<CharacterId>();
             s_track.Clear();
             if (HeldOut.Count > 0) HeldOut = new HashSet<CharacterId>();
@@ -192,6 +240,7 @@ internal sealed class GunPose : IPoseModifier
             s_states.Clear();
             s_base.Clear();
             s_live.Clear();
+            s_idleMix.Clear();
             s_track.Clear();
         }
         Volatile.Write(ref s_clock, now);
@@ -201,6 +250,7 @@ internal sealed class GunPose : IPoseModifier
             if (!view.Suits.TryGetValue(c.Id, out var suit) || suit.Phase != SuitPhase.Inside || suit.Gun.Length == 0) continue;
 
             (seen ??= []).Add(c.Id);
+            var set = SetFor(suit.Gun);
             bool known = s_track.TryGetValue(c.Id, out var t);
             if (!known) t = (c.CrossbowShots, -1, Kind.Ready, now, now, true, -1, double.NegativeInfinity);
             if (known && c.CrossbowShots < t.Shots) t.Fired = now;
@@ -222,7 +272,8 @@ internal sealed class GunPose : IPoseModifier
                 t.Kind = Kind.Relaxed;
                 t.Fired = -1;
                 s_track[c.Id] = t;
-                var relaxed = RelaxedState(suit.AutoGun, standing, t.Since, t.Begin, t.Lowered, now);
+                var relaxed = RelaxedState(suit.AutoGun, standing, t.Since, t.Begin, t.Lowered, now,
+                    MovingClip(suit.AutoGun && !set.Heavy, c.Animations.Select(l => (l.Name, l.Weight)), s_states.TryGetValue(c.Id, out var before) ? before.Clip : null, set), set);
                 if (!s_states.TryGetValue(c.Id, out var wasRelaxed) || wasRelaxed != relaxed) s_states[c.Id] = relaxed;
                 if (Trace) TraceLine(c.Id, $"Relaxed {relaxed.Clip} {(relaxed.WholeBody ? "whole" : "upper")} weight {Math.Clamp((now - t.Begin) / FadeSeconds, 0, 1):0.0}; game: "
                                            + Layers(c.Animations.Select(l => (l.Name, l.Weight, l.Time))));
@@ -251,18 +302,26 @@ internal sealed class GunPose : IPoseModifier
             string clip;
             bool loop;
             double fireFor = suit.AutoGun ? AutoHoldSeconds : SingleSeconds;
-            if (reloading) (kind, clip, loop) = (Kind.Reload, ReloadClip, false);
-            else if (t.Fired >= 0 && now - t.Fired < fireFor) (kind, clip, loop) = (Kind.Fire, suit.AutoGun ? FireAutoClip : FireSingleClip, suit.AutoGun);
-            else if (aiming) (kind, clip, loop) = (Kind.Aim, ReadyClip, true);
-            else (kind, clip, loop) = (Kind.Ready, ReadyClip, true);
+            if (reloading) (kind, clip, loop) = (Kind.Reload, set.Reload, false);
+            else if (t.Fired >= 0 && now - t.Fired < fireFor) (kind, clip, loop) = (Kind.Fire, suit.AutoGun ? set.FireAuto : set.FireSingle, suit.AutoGun);
+            else if (aiming) (kind, clip, loop) = (Kind.Aim, set.Ready, true);
+            else (kind, clip, loop) = (Kind.Ready, set.Ready, true);
 
             if (kind != t.Kind) t.Since = now;
             t.Kind = kind;
             s_track[c.Id] = t;
 
+            // 1.3.3: moving with the gun ready (not aiming), the upper body walks or runs with it in step with the legs.
+            bool synced = false;
+            if (kind == Kind.Ready && !aiming && !t.Standing
+                && MovingClip(true, c.Animations.Select(l => (l.Name, l.Weight)), s_states.TryGetValue(c.Id, out var wasReady) ? wasReady.Clip : null, set) is { } moving)
+                (clip, synced) = (moving, true);
+
             // A single shot's clip starts at the shot; a burst runs on from the first shot of the burst.
             double start = kind == Kind.Fire && !suit.AutoGun ? t.Fired : t.Since;
-            var state = new State(kind, clip, start, loop, kind == Kind.Reload ? reloadShare : null, kind != Kind.Ready || aiming, t.Begin);
+            // 1.3.3: standing, or moving forward in step, the ready pose takes the whole body, legs and hips included (see BasePose).
+            bool whole = kind != Kind.Ready || aiming || t.Standing || synced;
+            var state = new State(kind, clip, start, loop, kind == Kind.Reload ? reloadShare : null, whole, t.Begin, synced, set == Rifle ? null : set.Ready);
             if (!s_states.TryGetValue(c.Id, out var was) || was != state) s_states[c.Id] = state;
             if (Trace) TraceLine(c.Id, $"{kind} {clip} {(state.WholeBody ? "whole" : "upper")} weight {Math.Clamp((now - t.Begin) / FadeSeconds, 0, 1):0.0}; game: "
                                        + Layers(c.Animations.Select(l => (l.Name, l.Weight, l.Time))));
@@ -270,7 +329,7 @@ internal sealed class GunPose : IPoseModifier
 
         if (!Same(HeldOut, heldOut)) HeldOut = heldOut is null ? new HashSet<CharacterId>() : heldOut;
         foreach (var id in s_states.Keys)
-            if (seen is null || !seen.Contains(id)) { s_states.TryRemove(id, out _); s_base.TryRemove(id, out _); }
+            if (seen is null || !seen.Contains(id)) { s_states.TryRemove(id, out _); s_base.TryRemove(id, out _); s_idleMix.TryRemove(id, out _); }
         foreach (var id in s_live.Keys)
             if (seen is null || !seen.Contains(id)) s_live.TryRemove(id, out _);
         Watched = seen is null ? new HashSet<CharacterId>() : seen;
@@ -303,22 +362,106 @@ internal sealed class GunPose : IPoseModifier
     internal static bool Standing(bool standing, float legs) => legs > MoveLegs ? false : legs < StandLegs || standing;
 
     /// <summary>
+    /// A forward gait layer of the game's legs: true walking ("walk lower", "t45_runtime_walk"), false jogging or running ("jog lower", "run lower",
+    /// "ninjarun"), null for anything else (an upper-body layer, strafing, stepping back, aiming while walking, swimming).
+    /// </summary>
+    internal static bool? GaitWalks(string name)
+    {
+        var words = name.ToLowerInvariant().Split(' ', '_');
+        if (words.Contains("upper")) return null;
+        if (words.Contains("walk")) return true;
+        if (words.Contains("jog") || words.Contains("run") || words.Contains("ninjarun")) return false;
+        return null;
+    }
+
+    /// <summary>
+    /// 1.3.3: the original's moving rifle clip for the game's legs (<paramref name="ready"/>: the gun out or a heavy gun; otherwise the relaxed
+    /// hold): its walk while the walking layers outweigh the jogging and running ones, its run otherwise, with a margin before switching from
+    /// <paramref name="was"/> (no flicker where the gaits cross). Null when the legs play no forward gait.
+    /// </summary>
+    internal static string? MovingClip(bool ready, IEnumerable<(string Name, float Weight)> layers, string? was, ClipSet? set = null)
+    {
+        set ??= Rifle;
+        float walkW = 0, runW = 0;
+        foreach (var (name, weight) in layers)
+        {
+            if (weight <= 0) continue;
+            switch (GaitWalks(name))
+            {
+                case true: walkW += weight; break;
+                case false: runW += weight; break;
+            }
+        }
+        if (walkW + runW <= 0) return null;
+        string walkClip = ready ? set.WalkReady : set.WalkRelaxed, runClip = ready ? set.RunReady : set.RunRelaxed;
+        bool walk = was == walkClip ? walkW * 1.5f >= runW : was == runClip ? walkW > runW * 1.5f : walkW >= runW;
+        return walk ? walkClip : runClip;
+    }
+
+    /// <summary>
+    /// Where a moving clip stands so it keeps step with the game's legs, as a share of its cycle: the heaviest forward gait layer's share of its
+    /// own cycle (the game plays its gaits synced: walk, jog and run lower share one phase). The game's walk is the original's own walk (the leg
+    /// joints within 5 degrees at the same share, FweMeitouCheck gaitprobe); its jog is a slower cut of the run whose feet land 0.04 of a cycle
+    /// earlier. Null when the legs play no forward gait or a layer's length is unknown.
+    /// </summary>
+    internal static float? SyncedShare(IEnumerable<(string Name, float Time, float Weight)> game, Func<string, float> lengthOf, string clip)
+    {
+        (string Name, float Time, float Weight)? best = null;
+        foreach (var l in game)
+            if (l.Weight > 0 && GaitWalks(l.Name) is not null && (best is null || l.Weight > best.Value.Weight)) best = l;
+        if (best is not { } leg) return null;
+        float length = lengthOf(leg.Name);
+        if (length <= 0.001f) return null;
+        float share = leg.Time / length;
+        if (IsRun(clip) && leg.Name.ToLowerInvariant().Split(' ', '_').Contains("jog")) share -= JogLead;
+        return share - MathF.Floor(share);
+    }
+
+    /// <summary>
+    /// The moving clips' lengths in the suits' skeletons (seconds; FweMeitouCheck checks them against both skeletons), for the base layer the
+    /// renderer plays under a whole-body moving pose.
+    /// </summary>
+    internal static float MovingLength(string clip) => IsWalk(clip) ? 1.6f : IsRun(clip) ? 1.0f : 0;
+
+    /// <summary>
+    /// A forward walking or running clip of any set (1.4: the heavy sets' last as long as the rifle's, 1.6 s and 1.0 s, the DLL's table).
+    /// </summary>
+    internal static bool IsWalk(string clip) => clip.EndsWith("_WPNWalkForwardRelaxed", StringComparison.Ordinal) || clip.EndsWith("_WPNWalkForwardReady", StringComparison.Ordinal);
+
+    internal static bool IsRun(string clip) => clip.EndsWith("_WPNRunForwardRelaxed", StringComparison.Ordinal) || clip.EndsWith("_WPNRunForwardReady", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The game's jog against the original's run: how much earlier in the cycle the run's feet land (gaitprobe: best shift 0.96).
+    /// </summary>
+    internal const float JogLead = 0.04f;
+
+    /// <summary>
     /// The out-of-combat hold. 1.3.1: a heavy gun (minigun, gatling laser: <paramref name="heavy"/>) is held in the ready pose, never the rifle's
     /// relaxed clips, which carry a rifle across the chest and twisted the gatling laser (tester report 2026-12-17; the original's own heavy-gun
     /// clips pa_rifle_MachineGun_* and pa_rifle_GatlingLaser_* are baked into its T45Pilot-placement.dll, not in any skeleton file).
     /// </summary>
     /// <remarks>1.3.2: after a fight the gun is lowered with the original's ready-to-relaxed clip (<see cref="LowerSeconds"/>, whole body standing,
     /// upper body moving) and the idle then starts at its first frame, which is that clip's last (1.3.1 cut straight to the idle). Moving, the upper
-    /// body stays at the clip's end.</remarks>
-    internal static State RelaxedState(bool heavy, bool standing, double since, double begin, double lowered = double.NegativeInfinity, double now = 0)
+    /// body stayed at the clip's end; 1.3.3: moving forward it plays <paramref name="moving"/> in step with the legs (<see cref="MovingClip"/>; the
+    /// still frame stays for other ways of moving, strafing or stepping back).</remarks>
+    /// <remarks>1.4: with its own heavy set (<paramref name="set"/>) a heavy gun is lowered and carried as the rifle is, with its set's clips;
+    /// standing it holds the lowering clip's last frame (the heavy sets have no relaxed idle loop). The 1.3.1 hold stays for a heavy gun on the
+    /// rifle set (the original's DLL not read, or the setting off).</remarks>
+    internal static State RelaxedState(bool heavy, bool standing, double since, double begin, double lowered = double.NegativeInfinity, double now = 0,
+        string? moving = null, ClipSet? set = null)
     {
-        if (heavy) return new State(Kind.Relaxed, ReadyClip, since, true, null, standing, begin);
+        set ??= Rifle;
+        string? steady = set == Rifle ? null : set.Ready;
+        if (heavy && !set.Heavy)
+            return !standing && moving is not null ? new State(Kind.Relaxed, moving, since, true, null, true, begin, true, steady)
+                : new State(Kind.Relaxed, set.Ready, since, true, null, standing, begin, false, steady);
         bool lowering = now - lowered < LowerSeconds;
         double from = double.IsFinite(lowered) ? lowered : since - LowerSeconds;
-        if (!standing) return new State(Kind.Relaxed, RelaxedHoldClip, from, false, null, false, begin);
-        return lowering
-            ? new State(Kind.Relaxed, RelaxedHoldClip, lowered, false, null, true, begin)
-            : new State(Kind.Relaxed, RelaxedIdleClip, double.IsFinite(lowered) ? lowered + LowerSeconds : since, true, null, true, begin);
+        if (!standing)
+            return !lowering && moving is not null ? new State(Kind.Relaxed, moving, since, true, null, true, begin, true, steady)
+                : new State(Kind.Relaxed, set.RelaxedHold, from, false, null, false, begin, false, steady);
+        if (lowering || set.RelaxedIdle is not { } idle) return new State(Kind.Relaxed, set.RelaxedHold, from, false, null, true, begin, false, steady);
+        return new State(Kind.Relaxed, idle, double.IsFinite(lowered) ? lowered + LowerSeconds : since, true, null, true, begin, false, steady);
     }
 
     /// <summary>
@@ -340,12 +483,50 @@ internal sealed class GunPose : IPoseModifier
     /// <summary>
     /// 1.3.2: guns held higher in a suit's hands, by record: the shift in the gun mesh's own frame (its +x is down in the suits' rifle clips).
     /// The AER9 laser rifle's receiver ran through the middle of the T-45's big gauntlet fist, with the gun's body hanging below it (tester
-    /// reports 2026-12-16 "a bit low" and 2026-12-17 "under the hands rather than in them"): lifted so the fist holds its grip.
+    /// reports 2026-12-16 "a bit low" and 2026-12-17 "under the hands rather than in them"): lifted so the fist holds its grip. 1.4: 0.1 lower
+    /// in every pose (tester report 2026-12-17: "lower laser rifle position offset by 0.1"; 1.3.3 lifted it 0.8).
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, Vector3> HoldShift = new Dictionary<string, Vector3>
     {
-        ["5200112-Kenshi_Nora.mod"] = new(-0.8f, 0, 0),
+        ["5200112-Kenshi_Nora.mod"] = new(-0.7f, 0, 0),
     };
+
+    /// <summary>
+    /// 1.3.3: the same guns' shift in the relaxed idle (<see cref="RelaxedIdleClip"/>; tester 2026-12-17: "move laser rifle position offset down
+    /// by 0.2 in idle", while it sits right when moving). Every other pose keeps <see cref="HoldShift"/>; a switch eases from one to the other
+    /// over <see cref="CrossFade"/>, as the pose does.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, Vector3> IdleShift = new Dictionary<string, Vector3>
+    {
+        ["5200112-Kenshi_Nora.mod"] = new(-0.5f, 0, 0),
+    };
+
+    /// <summary>
+    /// A lifted gun part: Meitou's AssetPart and its offset on the hand bone in every pose but the relaxed idle (<see cref="High"/>, what
+    /// <see cref="AttachPostfix"/> writes when the part is built) and in that idle (<see cref="Low"/>), and the share of the way to the idle one
+    /// last written.
+    /// </summary>
+    internal sealed class Lifted(object part, Matrix4x4 high, Matrix4x4 low)
+    {
+        public readonly object Part = part;
+        public readonly Matrix4x4 High = high, Low = low;
+        public float Written;
+    }
+
+    /// <summary>
+    /// The lifted gun parts of each suit's look (Meitou builds a character's parts once per look; a new look builds new parts).
+    /// </summary>
+    static readonly ConditionalWeakTable<CharacterAppearance, List<Lifted>> s_lifted = new();
+
+    /// <summary>
+    /// Per suit: the share of the way from the lifted hold to the idle one (0 to 1) and when it was set.
+    /// </summary>
+    static readonly ConcurrentDictionary<CharacterId, (float Mix, double At)> s_idleMix = new();
+
+    /// <summary>
+    /// Gun parts eased between their two holds (the status line).
+    /// </summary>
+    internal static long LiftsMoved;
 
     static System.Reflection.FieldInfo? s_offset;
 
@@ -367,8 +548,18 @@ internal sealed class GunPose : IPoseModifier
         if (c.Race?.StringId is not { } race || !Piloting.SuitRaces.Contains(race)) return;
         if (!c.AttachmentPoints.TryGetValue("hands", out var point) || point is null) return;
         if ((s_offset ??= ap.GetType().GetField("Offset")) is not { } field || field.FieldType != typeof(Matrix4x4)) return;
-        field.SetValue(ap, HeldOffset(point.Rotation, point.Position + part.PointOffset, part.Local, shift));
+        var high = HeldOffset(point.Rotation, point.Position + part.PointOffset, part.Local, shift);
+        field.SetValue(ap, high);
         Interlocked.Increment(ref GunsLifted);
+        if (IdleShift.TryGetValue(part.Record.StringId, out var idle))
+        {
+            var parts = s_lifted.GetValue(c, _ => []);
+            lock (parts)
+            {
+                parts.RemoveAll(p => ReferenceEquals(p.Part, ap));
+                parts.Add(new Lifted(ap, high, HeldOffset(point.Rotation, point.Position + part.PointOffset, part.Local, idle)));
+            }
+        }
     }
 
     /// <summary>
@@ -392,17 +583,55 @@ internal sealed class GunPose : IPoseModifier
         if (s_live.TryGetValue(c.Id, out var live)) Volatile.Write(ref live.Game, __result.Poses.ToArray());
         if (s_states.IsEmpty || !s_states.TryGetValue(c.Id, out var state)) return;
 
+        // 1.3.3: a moving clip keeps step with the legs the game plays (the drawn layers' times, the snapshot's lengths).
+        float? share = null;
+        if (state.Synced)
+        {
+            var animations = c.Animations;
+            share = SyncedShare(__result.Poses.Select(p => (p.Animation, p.Time, p.Weight)),
+                name => { foreach (var l in animations) if (l.Name == name) return l.Length; return 0; }, state.Clip);
+            (live ??= s_live.GetOrAdd(c.Id, _ => new Live())).Share = share ?? -1;
+        }
+
         var held = HeldOut;
         if (held.Count > 0 && !c.RangedDrawn && held.Contains(c.Id)) __result = __result with { WeaponDrawn = true, RangedDrawn = true };
+        if (s_lifted.TryGetValue(__result.Appearance, out var lifted)) Ease(c.Id, lifted, state.Clip == RelaxedIdleClip, Clock);
 
         // 1.3.2: under a whole-body gun pose the suit's base animation is the pose's own steady clip, not the game's layers (see BasePose).
-        if (BasePose(state, Clock) is { } pose && !s_missing.ContainsKey(pose.Animation))
+        if (BasePose(state, Clock, share) is { } pose && !s_missing.ContainsKey(pose.Animation))
         {
             var one = s_base.GetOrAdd(c.Id, _ => new Meitou.Game.Rendering.Frame.CharacterPose[1]);
             one[0] = pose;
             __result = __result with { Poses = one };
             Interlocked.Increment(ref BasesReplaced);
         }
+    }
+
+    /// <summary>
+    /// Moves a suit's lifted gun parts toward the relaxed idle's hold (<paramref name="idle"/>) or the lifted one, the whole way in
+    /// <see cref="CrossFade"/> (at once the first time the suit is seen). Meitou reads a part's offset each time it poses the suit; the two
+    /// offsets differ only in their place, so a frame that reads one half-written stands between them.
+    /// </summary>
+    internal static float Ease(CharacterId id, List<Lifted> parts, bool idle, double now)
+    {
+        float target = idle ? 1 : 0;
+        float mix = target;
+        if (s_idleMix.TryGetValue(id, out var was))
+        {
+            float step = (float)Math.Clamp((now - was.At) / CrossFade, 0, 1);
+            mix = target > was.Mix ? Math.Min(target, was.Mix + step) : Math.Max(target, was.Mix - step);
+        }
+        s_idleMix[id] = (mix, now);
+        if (s_offset is not { } field) return mix;
+        lock (parts)
+            foreach (var p in parts)
+                if (p.Written != mix)
+                {
+                    field.SetValue(p.Part, Matrix4x4.Lerp(p.High, p.Low, mix));
+                    p.Written = mix;
+                    Interlocked.Increment(ref LiftsMoved);
+                }
+        return mix;
     }
 
     /// <summary>
@@ -415,9 +644,10 @@ internal sealed class GunPose : IPoseModifier
     /// layer is the pose's own clip (a shot or reload: the steady ready pose that holds the legs) at the pose's time, and its hips sit where the
     /// Fallout clip puts them. Moving with the upper body posed, the game's legs (and their walk) stay.
     /// </summary>
-    internal static Meitou.Game.Rendering.Frame.CharacterPose? BasePose(State state, double now) =>
+    internal static Meitou.Game.Rendering.Frame.CharacterPose? BasePose(State state, double now, float? share = null) =>
         !state.WholeBody ? null
-        : state.Kind is Kind.Fire or Kind.Reload ? new(ReadyClip, (float)(now - state.Begin), 1)
+        : state.Kind is Kind.Fire or Kind.Reload ? new(state.SteadyClip, (float)(now - state.Begin), 1)
+        : state.Synced && share is { } s && MovingLength(state.Clip) is > 0 and var length ? new(state.Clip, Math.Min(s * length, length - 0.001f), 1)
         : new(state.Clip, (float)(state.Share is { } ? 0 : now - state.Start), 1);
 
     /// <summary>
@@ -442,6 +672,11 @@ internal sealed class GunPose : IPoseModifier
         public double FadeAt = -1;
         public Meitou.Game.Rendering.Frame.CharacterPose[]? FromBase, LastBase;
         public Meitou.Game.Rendering.Frame.CharacterPose[]? Game;
+
+        /// <summary>
+        /// 1.3.3: a moving clip's share of its cycle this frame (kept in step with the game's legs, see <see cref="SyncedShare"/>), or -1.
+        /// </summary>
+        public float Share = -1;
     }
 
     static readonly ConcurrentDictionary<CharacterId, Live> s_live = new();
@@ -508,18 +743,19 @@ internal sealed class GunPose : IPoseModifier
 
         double now = Clock;
         float length = Math.Max(layer.Clip.Length, 0.001f);
-        float time = state.Share is { } share ? share * length
+        var live = s_live.GetOrAdd(id, _ => new Live());
+        float time = state.Synced && live.Share >= 0 ? Math.Min(live.Share * length, length - 0.001f)
+            : state.Share is { } share ? share * length
             : state.Loop ? (float)((now - state.Start) % length)
             : (float)Math.Min(now - state.Start, length - 0.001);
         if (time < 0) time = 0;
 
         // 1.3: a shot or a reload moves the hips (Bip01: 2.5 deg a shot, 8 deg in the reload) and, with no foot placement here, every bone under
         // them: the whole suit jolted with each shot (tester report 2026-12-16). Below the spine the steady ready pose holds; the shot plays above.
-        LayerDef? steady = state.WholeBody && state.Kind is Kind.Fire or Kind.Reload ? LayerOf(rig, ReadyClip, own: true) : null;
+        LayerDef? steady = state.WholeBody && state.Kind is Kind.Fire or Kind.Reload ? LayerOf(rig, state.SteadyClip, own: true) : null;
         bool[]? upper = steady is null ? null : s_upper.GetValue(rig, UpperBody);
         if (upper is null) steady = null;
 
-        var live = s_live.GetOrAdd(id, _ => new Live());
         var one = t_layer ??= new ActiveLayer[1];
         one[0] = new ActiveLayer(layer, time, 1);
         var scratch = rig.Rent();
@@ -571,7 +807,7 @@ internal sealed class GunPose : IPoseModifier
     {
         var shape = (state.Kind, state.Clip, state.WholeBody);
         var game = Volatile.Read(ref live.Game);
-        var baseNow = state.WholeBody && BasePose(state, now) is { } own ? new[] { own } : game;
+        var baseNow = state.WholeBody && BasePose(state, now, state.Synced && live.Share >= 0 ? live.Share : null) is { } own ? new[] { own } : game;
         if (live.Shape != shape)
         {
             // A pose read back long ago (the suit was not drawn in between: off screen, or its gun away) is not what the eye last saw.

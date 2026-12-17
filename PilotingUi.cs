@@ -110,14 +110,16 @@ internal sealed class PilotingUi : IUiExtension
             if (!helmets.TryGetValue(c.Id, out var helmet)) continue;
 
             Vector3 at, way;
+            Matrix4x4 head;
             if (LensTracker.Lenses.TryGetValue(c.Id, out var lens) && now - lens.When < 0.5)
-                (at, way) = (lens.At, lens.Way);
+                (at, way, head) = (lens.At, lens.Way, lens.Head);
             else
             {
                 // Not posed yet: the lens of the standing frame, turned to the suit's facing.
                 var turn = Matrix4x4.CreateRotationY(c.Yaw);
                 at = c.Position + Vector3.Transform(helmet.Lens, turn);
                 way = Vector3.Normalize(Vector3.TransformNormal(new Vector3(0, -0.12f, 1), turn));
+                head = turn * Matrix4x4.CreateTranslation(c.Position);
             }
 
             string key = $"{c.Id.Slot}.{c.Id.Generation}";
@@ -139,6 +141,7 @@ internal sealed class PilotingUi : IUiExtension
             drawn &= context.AddTracer(at, at + up * LensGlow, LensGlowWidth, spot);
             drawn &= context.AddTracer(at, at - up * LensGlow, LensGlowWidth, spot);
             drawn &= context.AddTracer(at + way * 0.3f, at + way * 30f, 2.2f, new Vector4(colour * 1.6f, 0.14f));
+            if (LensTracker.Eyes.TryGetValue(helmet.Name, out var eyes)) drawn &= DrawEyes(context, eyes, head, colour);
             if (drawn) s_glows++;
             else s_glowsRefused++;
             s_lastLens = $"{helmet.Name} lens {at.X:0.0} {at.Y:0.0} {at.Z:0.0} (feet {c.Position.X:0.0} {c.Position.Y:0.0} {c.Position.Z:0.0}), way {way.X:0.00} {way.Y:0.00} {way.Z:0.00}"
@@ -148,6 +151,38 @@ internal sealed class PilotingUi : IUiExtension
         context.Meshes.Lamps(lamps);
         s_shown = lamps.Count > 0;
     }
+
+    /// <summary>
+    /// 1.4: a helmet's eye lenses lit with its lamp (<see cref="LensTracker.Eyes"/>): on each lens, a little in front of it, a glow its own size
+    /// (one streak along the lens and one across it, bright at the middle, as the lamp's lens spot is drawn), in the lamp's colour, day and night.
+    /// <paramref name="head"/> maps the binding pose's model space to the world (the head bone's pose, or the standing frame before it is posed).
+    /// </summary>
+    internal static bool DrawEyes(ModContext context, LensTracker.Eye[] eyes, Matrix4x4 head, Vector3 colour)
+    {
+        bool drawn = true;
+        var glow = new Vector4(colour * EyeBright, 1f);
+        foreach (var eye in eyes)
+        {
+            var mid = Vector3.Transform(eye.Centre + eye.Facing * EyeLift, head);
+            var along = Vector3.TransformNormal(eye.Axis * (eye.Length * 0.5f), head);
+            var across = Vector3.TransformNormal(Vector3.Cross(eye.Facing, eye.Axis) * (eye.Height * 0.5f), head);
+            float scale = along.Length() / Math.Max(eye.Length * 0.5f, 1e-4f);
+            if (!float.IsFinite(mid.X + mid.Y + mid.Z + scale)) return false;
+            drawn &= context.AddTracer(mid - along * 0.7f, mid + along * 0.7f, eye.Height * 0.6f * scale, glow);
+            drawn &= context.AddTracer(mid - across * 0.7f, mid + across * 0.7f, eye.Length * 0.5f * scale, glow);
+        }
+
+        Interlocked.Increment(ref s_eyes);
+        return drawn;
+    }
+
+    /// <summary>
+    /// The eye glow: how far in front of the lens (units: the lens sits back in the helmet's frame, and a glow closer to it is cut by the frame
+    /// round it, run s11h), and its brightness (HDR, a little under the lamp's own lens spot).
+    /// </summary>
+    const float EyeLift = 0.2f, EyeBright = 5f;
+
+    static long s_eyes;
 
     /// <summary>
     /// The power armour helmet a look wears (its lens and lamp), or null.
@@ -181,7 +216,7 @@ internal sealed class PilotingUi : IUiExtension
     /// <summary>
     /// The headlamps' glow for the status line: frames drawn and refused, the last lens.
     /// </summary>
-    internal static string LampStatus() => $"lamp glow {s_glows} drawn, {s_glowsRefused} refused; {s_lastLens}"
+    internal static string LampStatus() => $"lamp glow {s_glows} drawn, {s_glowsRefused} refused, {s_eyes} with lit eyes; {s_lastLens}"
                                            + (s_bare > 0 ? $"; {s_bare} lit suit(s) without a power armour helmet (no lamp)" : "");
 
     static PilotingView? s_drivenOf;

@@ -285,21 +285,76 @@ internal static class Sounds
     // -------------------------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// How far a suit walks per footstep (units; a T-45's stride), and how fast it may move and still be walking (faster: it rides the
-    /// Vertibird or is placed).
+    /// How far a suit walks per footstep (units; a T-45's stride) when its legs play no clip with footfalls, and how fast it may move and still be
+    /// walking (faster: it rides the Vertibird or is placed).
     /// </summary>
     const float StepLength = 13, WalkingSpeedMax = 80;
 
     /// <summary>
-    /// Per driven suit: where it was last frame and how far it has walked since its last footstep.
+    /// A leg layer this light or lighter steps on no footfall (the legs are fading in or out).
     /// </summary>
-    static readonly Dictionary<CharacterId, (Vector3 At, float Walked, int Next)> s_walk = [];
+    const float StepWeight = 0.3f;
+
+    /// <summary>
+    /// Per driven suit: where it was last frame, how far it has walked since its last footstep (the fallback), which step comes next, and the
+    /// leg layer it stepped on last frame and that layer's share of its cycle then.
+    /// </summary>
+    static readonly Dictionary<CharacterId, (Vector3 At, float Walked, int Next, string? Layer, float Share)> s_walk = [];
 
     static int s_walkWorld = -1;
 
     /// <summary>
-    /// Each frame, for each driven suit in the snapshot: a footstep every <see cref="StepLength"/> units it walks (the original's four Fallout 4
-    /// power armour steps in turn), on its own feet, heard to 60 m.
+    /// The footfalls of the game's animation records by name: the shares of the clip where each record's "Footsteps" events sit (the records'
+    /// "events" and "animation events" lists, as Meitou's AnimationSoundEvents reads them for the game's own steps). Built once from the data.
+    /// </summary>
+    static volatile Dictionary<string, float[]>? s_footfalls;
+
+    /// <summary>
+    /// The footfall table (empty before the data is known).
+    /// </summary>
+    internal static IReadOnlyDictionary<string, float[]> Footfalls(Meitou.Data.GameDatabase? db)
+    {
+        if (s_footfalls is { } known) return known;
+        if (db is null) return new Dictionary<string, float[]>();
+        var table = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        foreach (var type in new[] { Meitou.Data.Fcs.FcsRecordType.Animation, Meitou.Data.Fcs.FcsRecordType.AnimalAnimation })
+            foreach (var record in db.OfType(type))
+            {
+                List<float>? steps = null;
+                foreach (var list in new[] { "events", "animation events" })
+                    foreach (var reference in record.GetReferences(list))
+                        if (db.Find(reference.TargetStringId) is { Type: Meitou.Data.Fcs.FcsRecordType.AnimationEvent } ev && ev.GetString("event") == "Footsteps")
+                        {
+                            float share = reference.Values.Value0 * 0.01f;
+                            if (!(steps ??= []).Contains(share)) steps.Add(share);
+                        }
+                if (steps is null || table.ContainsKey(record.Name)) continue;
+                steps.Sort();
+                table[record.Name] = [.. steps];
+            }
+        s_footfalls = table;
+        return table;
+    }
+
+    /// <summary>
+    /// The footfalls passed going from <paramref name="from"/> to <paramref name="to"/> on a looping clip (shares of the cycle), at most two.
+    /// </summary>
+    internal static int Passed(float[] footfalls, float from, float to)
+    {
+        int n = 0;
+        foreach (float f in footfalls)
+        {
+            bool passed = to >= from ? f > from && f <= to : f > from || f <= to;
+            if (passed && ++n == 2) break;
+        }
+        return n;
+    }
+
+    /// <summary>
+    /// Each frame, for each driven suit in the snapshot: one of the original's four Fallout 4 power armour steps in turn, on its own feet, heard
+    /// to 60 m. 1.3.3: a step falls where the game's own step falls, when the heaviest leg layer passes a footfall of its record (the tester:
+    /// "footstep audio and movement speed are not synced"; 1.0 to 1.3.2 stepped every 13 units walked, out of time with the legs and with the
+    /// game's own steps). Legs with no footfalls in the data keep the old 13 units.
     /// </summary>
     internal static void Footsteps(ModFrame frame, ModContext c, IReadOnlySet<CharacterId> driven)
     {
@@ -315,29 +370,52 @@ internal static class Sounds
             return;
         }
 
+        var footfalls = Footfalls(GunPose.Db);
         foreach (var ch in frame.Snapshot.Characters)
         {
             if (!driven.Contains(ch.Id)) continue;
 
+            // The leg layer the game steps on: the heaviest with footfalls.
+            string? layer = null;
+            float share = 0, weight = 0;
+            float[]? falls = null;
+            foreach (var l in ch.Animations)
+                if (l.Weight > weight && l.Length > 0 && footfalls.TryGetValue(l.Name, out var f))
+                    (layer, share, weight, falls) = (l.Name, Math.Clamp(l.Time / l.Length, 0, 1), l.Weight, f);
+
             var at = ch.Position;
             if (!s_walk.TryGetValue(ch.Id, out var w))
             {
-                s_walk[ch.Id] = (at, 0, (ch.Id.Slot & 3));
+                s_walk[ch.Id] = (at, 0, (ch.Id.Slot & 3), layer, share);
                 continue;
             }
 
             float moved = new Vector2(at.X - w.At.X, at.Z - w.At.Z).Length();
             bool walking = ch.HeldBy.IsNone && moved / frame.Seconds < WalkingSpeedMax;
-            float walked = walking ? w.Walked + moved : 0;
-            int next = w.Next;
-            if (walked >= StepLength)
+            int next = w.Next, steps = 0;
+            float walked = 0;
+            if (falls is not null)
             {
-                walked -= StepLength;
-                Once(c, (Sfx)((int)Sfx.Step1 + next), at, -1, 600);
-                next = (next + 1) & 3;
+                if (walking && weight > StepWeight && layer == w.Layer) steps = Passed(falls, w.Share, share);
+            }
+            else
+            {
+                walked = walking ? w.Walked + moved : 0;
+                if (walked >= StepLength)
+                {
+                    walked -= StepLength;
+                    steps = 1;
+                }
             }
 
-            s_walk[ch.Id] = (at, walked, next);
+            for (int i = 0; i < steps; i++)
+            {
+                Once(c, (Sfx)((int)Sfx.Step1 + next), at, -1, 600);
+                next = (next + 1) & 3;
+                if (GunPose.Trace) c.Log($"footstep c:{ch.Id.Slot}.{ch.Id.Generation} on {(falls is null ? "stride" : $"{layer} {w.Share:0.00}->{share:0.00}")}");
+            }
+
+            s_walk[ch.Id] = (at, walked, next, layer, share);
         }
     }
 }

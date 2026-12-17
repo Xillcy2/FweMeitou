@@ -36,6 +36,8 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
         if (check.PartOk("start")) Vertibird.EditData(c);
         else Vertibird.DataNote = "signal pistol or flare record missing: no seated clip added";
         c.Log("vertibird: " + Vertibird.DataNote);
+        // 1.4: the original's Chinese text in English (last: an edit of a record another part changed adds to it).
+        Translation.EditData(c);
     }
 
     /// <summary>
@@ -117,6 +119,21 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
         if (Sounds.Note.StartsWith("off", StringComparison.Ordinal)) off.Add($"sounds ({Sounds.Note[5..]})");
         else on.Add("sounds");
 
+        // 1.4: the English text (the data phase did it), the item icons the original's files hold, the heavy guns' own clips (read from the
+        // original's DLL before any skeleton is read for a world), the spinning barrels, the gatling laser's rate and the laser ash.
+        if (Translation.Translated > 0) on.Add($"English text ({Translation.Note})");
+        else off.Add($"English text ({Translation.Note})");
+        IconFiles.Folder = Original.Folder;
+        HeavyClips.Load(Original.Folder);
+        if (HeavyClips.Read is null) off.Add($"heavy gun clips ({HeavyClips.Note[Math.Min(5, HeavyClips.Note.Length)..]})");
+        Barrels.Load(Original.Folder);
+        LaserAsh.LaserGuns = c.Population.Db.OfType(Meitou.Data.Fcs.FcsRecordType.Crossbow).Where(r => LaserFx.IsLaser(r.GetPath("live ammo")))
+            .Select(r => r.StringId).ToHashSet(StringComparer.Ordinal);
+        LaserAsh.Register(c);
+        on.Add($"laser ash ({LaserAsh.LaserGuns.Count} laser guns)");
+        c.AddFrame(frame => LaserAsh.Frame(frame, c));
+        c.AddFrame(Barrels.Frame);
+
         // Armour values: one Harmony postfix.
         ArmourQuality.Skip = [.. RecordIds.Table.Where(e => e.Part == "armour" && !check.ArmourPresent(e.Id)).Select(e => e.Id)];
         foreach (var hook in Hooks.All)
@@ -139,6 +156,22 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
                     case "clothing fit":
                         s_clothingPatched = true;
                         on.Add($"{hook.Name} ({Clothing.Table.Count} refits)");
+                        break;
+                    case "heavy gun clips":
+                        HeavyClips.On = HeavyClips.Read is not null;
+                        if (HeavyClips.On) on.Add($"{hook.Name} ({HeavyClips.Note})");
+                        break;
+                    case "item icons from the original's folders":
+                        IconFiles.On = IconFiles.Folder is not null;
+                        on.Add($"{hook.Name} ({(IconFiles.On ? "on" : "off: the original's folder was not found")})");
+                        break;
+                    case "spinning barrels":
+                        Barrels.On = Barrels.Ready;
+                        on.Add($"{hook.Name} ({Barrels.Note})");
+                        break;
+                    case "gatling laser fire rate":
+                        FireRate.On = true;
+                        on.Add(hook.Name);
                         break;
                     default:
                         s_suitLookPatched.Add(hook.Name);
@@ -188,7 +221,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
     /// The status line (F10 row and the console). Window thread: reads only what the system published.
     /// </summary>
     internal static string Status() => (FweMeitouSystem.Current?.Status() ?? "Wasteland Expedition Port: no world yet")
-                                       + $"; {LaserFx.Status()}; sounds {(Options.Current.Sounds ? "on" : "off")}: {Sounds.Note}, {Sounds.Started} played"
+                                       + $"; {LaserFx.Status()}; clear shots {(Options.Current.ClearShots ? "on" : "off")}: {LineOfFire.GroundBlocked} held back by the ground, {LineOfFire.BodiesBlocked} by a body on the ground; sounds {(Options.Current.Sounds ? "on" : "off")}: {Sounds.Note}, {Sounds.Started} played"
                                        + $"; effects shown {Fx.Thrown}";
 
     /// <summary>
@@ -289,7 +322,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
 
     static string Console(IReadOnlyList<string> args) => (args.Count > 0 ? args[0] : "status") switch
     {
-        "status" => Status() + $"; {GunPose.Status()}; {ClimbRetarget.Status()}; {PilotingUi.LampStatus()}; pilots hidden {PilotHider.Hidden.Count} ({PilotHider.Posed} poses); suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
+        "status" => Status() + $"; {GunPose.Status()}; {Barrels.Status()}; {FireRate.Status()}; {LaserAsh.Status()}; {IconFiles.Status()}; English text: {Translation.Note}; {ClimbRetarget.Status()}; {PilotingUi.LampStatus()}; pilots hidden {PilotHider.Hidden.Count} ({PilotHider.Posed} poses); suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
         "check" => RecordCheck.Last?.Describe() ?? "no record check ran",
         "original" => Original.Folder is { } f ? $"{f} ({Original.Why})" : $"not found: {Original.Why}",
         var other => $"unknown: {other} (fwe status | check | original | suits | enter [now] | exit [now] | lamp on|off | vb ...)",

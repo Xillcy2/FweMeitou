@@ -18,7 +18,7 @@ namespace FweMeitou;
 /// The window thread (F10 rows, console) reads only <see cref="Published"/>.
 /// </remarks>
 internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHashed, IWorldReady, IOrderTaker, ICombatEngageFilter, ICombatHitFilter,
-    IBlowReactionFilter, ICombatDefenceFilter, IExperienceFilter
+    IBlowReactionFilter, ICombatDefenceFilter, IExperienceFilter, ICombatHitObserver
 {
     /// <summary>
     /// What the window thread may read.
@@ -44,9 +44,31 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
 
     /// <summary>
     /// Raise when the saved fields change. <see cref="Read"/> reads only this format: any other starts the mod's state fresh (the mod supports only
-    /// the newest Meitou and its own newest build; formats 1 to 3 were sessions 1 to 3, never released; 4 adds the Vertibird's hull and fall).
+    /// the newest Meitou and its own newest build; formats 1 to 3 were sessions 1 to 3, never released; 4 adds the Vertibird's hull and fall;
+    /// 5 (1.4) the characters lasers turned to ash).
     /// </summary>
-    internal const byte SaveFormat = 4;
+    internal const byte SaveFormat = 5;
+
+    /// <summary>
+    /// 1.4: the characters a laser bolt left dead (<see cref="LaserAsh"/>), by lasting id, with the tick each died (saved).
+    /// </summary>
+    readonly Dictionary<LastingId, long> _ashed = [];
+
+    /// <summary>
+    /// Laser kills seen by <see cref="HitResolved"/> this step, given lasting ids in <see cref="SlowWorld"/> (a hit observer may not change the world).
+    /// </summary>
+    readonly List<(CharacterId Victim, long Tick)> _ashing = [];
+
+    /// <summary>
+    /// The living whose last blow was a laser bolt, with its tick: a victim who dies while down from it (no other blow since) is ashed, as is one
+    /// who dies within <see cref="LaserAsh.KillTicks"/> of it. Kept while the victim is down, for at most <see cref="LaserAsh.WoundTicks"/>; not
+    /// saved (a load forgets the wounded, never the ashed).
+    /// </summary>
+    readonly Dictionary<CharacterId, long> _laserHits = [];
+
+    readonly List<CharacterId> _woundDrop = [];
+
+    bool _ashChanged = true;
 
     /// <summary>
     /// The system of the world now running (null before the first world).
@@ -93,6 +115,10 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
         Current = this;
         // A new world's characters: none is a hidden pilot of the last world's.
         PilotHider.Hidden = new HashSet<CharacterId>();
+        // A new world's ashed are its own (published once it is ready).
+        LaserAsh.Ashed = new Dictionary<CharacterId, long>();
+        // A new world's bolts are numbered from the start again.
+        LaserFx.ResetSim();
     }
 
     /// <summary>
@@ -115,9 +141,77 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
     {
         Vertibird.Tick(world);
         Piloting.Tick(world);
+        LaserFx.SimTick(world);
+        AshStep(world);
         int here = _pairs.Count(p => !world.LastingIds.Find(p.Pilot).IsNone && !world.LastingIds.Find(p.Suit).IsNone);
         Published = new Snapshot(world.Tick, _pairs.Count, here, _startNote, Options.Current.Enabled);
     }
+
+    /// <summary>
+    /// 1.4 (serial, the tick thread): a laser bolt's hit that left its victim dead marks the victim for ash; one that left it alive (Kenshi knocks
+    /// out long before it kills, and a shooter does not fire at the downed) is remembered as its last blow, which any other blow forgets.
+    /// </summary>
+    public void HitResolved(World world, in CombatHit hit)
+    {
+        if (!Options.Current.Enabled || !Options.Current.LaserAsh || hit.Victim.IsNone) return;
+        if (!LaserAsh.LaserHit(world, hit))
+        {
+            if (_laserHits.Count > 0) _laserHits.Remove(hit.Victim);
+            return;
+        }
+
+        if (LaserAsh.Dead(world, hit.Victim)) _ashing.Add((hit.Victim, world.Tick));
+        else _laserHits[hit.Victim] = world.Tick;
+    }
+
+    /// <summary>
+    /// The new ashings get lasting ids; every 10 seconds the ashed who are gone for good are dropped; the ashed are published (by character id)
+    /// when that changed.
+    /// </summary>
+    void AshStep(World world)
+    {
+        if (_laserHits.Count > 0)
+        {
+            // The laser-wounded: dead now (of the bolt or, down since, of its wounds) -> ash; up again, or down too long -> forgotten.
+            _woundDrop.Clear();
+            foreach (var (victim, tick) in _laserHits)
+            {
+                long age = world.Tick - tick;
+                if (LaserAsh.DeadOfWounds(world, victim)) _ashing.Add((victim, world.Tick));
+                else if (LaserAsh.Dead(world, victim)) { }
+                else if (age <= LaserAsh.KillTicks || (age <= LaserAsh.WoundTicks && LaserAsh.Down(world, victim))) continue;
+                _woundDrop.Add(victim);
+            }
+
+            foreach (var victim in _woundDrop) _laserHits.Remove(victim);
+        }
+
+        foreach (var (victim, tick) in _ashing)
+        {
+            if (!world.Characters.TryResolveNext(victim, out _)) continue;
+            var lid = world.LastingIds.GetOrGive(victim);
+            if (_ashed.TryAdd(lid, tick)) _ashChanged = true;
+        }
+        _ashing.Clear();
+
+        if (world.Tick % 300 == 0 && _ashed.Count > 0)
+        {
+            foreach (var lid in _ashed.Keys.Where(l => world.LastingIds.Find(l).IsNone).ToList()) _ashed.Remove(lid);
+            _ashChanged = true;
+        }
+
+        if (!_ashChanged) return;
+        _ashChanged = false;
+        var shown = new Dictionary<CharacterId, long>(_ashed.Count);
+        foreach (var (lid, tick) in _ashed)
+            if (world.LastingIds.Find(lid) is { IsNone: false } id) shown[id] = tick;
+        LaserAsh.Ashed = shown;
+    }
+
+    /// <summary>
+    /// The ashed now (FweMeitouCheck).
+    /// </summary>
+    internal IReadOnlyDictionary<LastingId, long> Ashed => _ashed;
 
     /// <summary>
     /// Orders given to a pilot inside a suit go to the suit (before any system sees them).
@@ -155,6 +249,7 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
     public void Ready(World world, bool fromSave)
     {
         StartReady(world, fromSave);
+        _ashChanged = true;
         Vertibird.Ready(world, fromSave);
         Piloting.Ready(world, fromSave);
     }
@@ -327,6 +422,12 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
 
         Piloting.Write(w);
         Vertibird.Write(w);
+        w.Write(_ashed.Count);
+        foreach (var (lid, tick) in _ashed.OrderBy(a => a.Key.Value))
+        {
+            w.Write(lid.Value);
+            w.Write(tick);
+        }
     }
 
     /// <summary>
@@ -352,14 +453,23 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
             for (int i = 0; i < count; i++) pairs.Add(new Pair(new LastingId(r.ReadUInt64()), new LastingId(r.ReadUInt64())));
             Piloting.Read(r);
             Vertibird.Read(r);
+            int ashes = r.ReadInt32();
+            if (ashes is < 0 or > 1_000_000) throw new InvalidDataException($"{ashes} ashed");
+            var ashed = new Dictionary<LastingId, long>(ashes);
+            for (int i = 0; i < ashes; i++) ashed[new LastingId(r.ReadUInt64())] = r.ReadInt64();
             _startDone = done;
             _pairs.Clear();
             _pairs.AddRange(pairs);
+            _ashed.Clear();
+            foreach (var (lid, tick) in ashed) _ashed[lid] = tick;
+            _laserHits.Clear();
+            _ashChanged = true;
         }
         catch (Exception e)
         {
             _startDone = false;
             _pairs.Clear();
+            _ashed.Clear();
             Piloting.Reset();
             Vertibird.Reset();
             FweMeitouMod.Context?.LogError($"save data unreadable ({e.GetType().Name}: {e.Message}): starting fresh");
@@ -381,7 +491,25 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
 
         Piloting.Hash(ref hasher);
         Vertibird.Hash(ref hasher);
+        hasher.Add(_ashed.Count);
+        foreach (var (lid, tick) in _ashed.OrderBy(a => a.Key.Value))
+        {
+            hasher.Add((long)lid.Value);
+            hasher.Add(tick);
+        }
+
+        hasher.Add(_laserHits.Count);
+        foreach (var (id, tick) in _laserHits.OrderBy(h => h.Key.Slot).ThenBy(h => h.Key.Generation))
+        {
+            hasher.Add(id.Slot);
+            hasher.Add(tick);
+        }
     }
+
+    /// <summary>
+    /// For FweMeitouCheck's save round trip: an ashing.
+    /// </summary>
+    internal void AshForTest(ulong lid, long tick) => _ashed[new LastingId(lid)] = tick;
 
     /// <summary>
     /// For FweMeitouCheck's save round trip.

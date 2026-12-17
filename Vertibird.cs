@@ -1647,11 +1647,21 @@ internal sealed class Vertibird(FweMeitouSystem owner)
         float yaw = MathF.Atan2(out_.X, out_.Z);
         _gunClock++;
 
+        // 1.3.3 (tester 2026-12-17: "fix AI targeting dead enemies"): a target that died or went down is let go at once and another chosen this
+        // tick. The gun looked again only every tenth tick, so a burst ran on into the body for up to ten ticks.
+        if (!_gunTarget.IsNone && (!table.TryResolveNext(_gunTarget, out int held) || Down(table.Cold(held))))
+        {
+            combat.ModShotOver(world, g, _gunTarget);
+            _gunTarget = CharacterId.None;
+            _gunShots = 0;
+        }
+
         if (_gunClock % 10 == 0 || _gunTarget.IsNone)
         {
             // The turret's own choice reads the gunner's senses (the aggro look's ENEMY tags); a held gunner's look found none for a bandit
             // standing 38 m off the door in the second live run, so the nearest enemy in reach on the gun's side is taken when it finds none.
             int t = combat.GunTarget(world, g, muzzle, yaw, GunRange, _gunTarget);
+            if (t >= 0 && Down(table.Cold(t))) t = -1;
             string how = "turret choice";
             if (t < 0)
             {
@@ -1722,7 +1732,7 @@ internal sealed class Vertibird(FweMeitouSystem owner)
             float h2 = d.X * d.X + d.Z * d.Z;
             if (h2 > bestD || h2 < 1) continue;
             if ((d.X * f.X + d.Z * f.Y) / MathF.Sqrt(h2) < 0.17f) continue;
-            if (table.Cold(o) is not { } oc || oc.IsPlayer || oc.Medical is { Incapacitated: true }) continue;
+            if (table.Cold(o) is not { } oc || oc.IsPlayer || Down(oc)) continue;
             if (!CharacterFacts.RegardsEnemy(world, combat.Memory, combat.Relations, g, gunner, o, oc, disguise: true)) continue;
 
             best = o;
@@ -1731,6 +1741,11 @@ internal sealed class Vertibird(FweMeitouSystem owner)
 
         return best;
     }
+
+    /// <summary>
+    /// Dead, or down (knocked out, or too hurt to stand): not a target for the door gun.
+    /// </summary>
+    internal static bool Down(CharacterCold? cold) => cold is null || cold.DiedTick >= 0 || cold.Medical is { Incapacitated: true };
 
     void EndGun(World world)
     {

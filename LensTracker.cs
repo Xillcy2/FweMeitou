@@ -23,7 +23,7 @@ internal sealed class LensTracker : IPoseModifier
     /// <summary>
     /// Each wanted suit's lens: world position, the way it shines, and when it was read (seconds on <see cref="Now"/>).
     /// </summary>
-    internal static readonly ConcurrentDictionary<CharacterId, (Vector3 At, Vector3 Way, double When)> Lenses = new();
+    internal static readonly ConcurrentDictionary<CharacterId, (Vector3 At, Vector3 Way, double When, Matrix4x4 Head)> Lenses = new();
 
     /// <summary>
     /// Each power armour helmet's lens in the frame's binding pose (model space, units; the frame faces +z), by the helmet's record: the
@@ -40,6 +40,27 @@ internal sealed class LensTracker : IPoseModifier
         ["5100140-PowerArmorKenshi.mod"] = (new Vector3(0.0532f, 20.6155f, 0.8397f), false, "X-02"),
         ["5100150-PowerArmorKenshi.mod"] = (new Vector3(-1.2227f, 20.8344f, 1.3402f), false, "Raider"),
         ["5100160-PowerArmorKenshi.mod"] = (new Vector3(-0.0437f, 20.779f, 0.6611f), false, "Hellfire"),
+    };
+
+    /// <summary>
+    /// One of a helmet's eye lenses in the frame's binding pose (model space, units): its middle, the way its face looks, its long axis, and its
+    /// length and height along that axis and across it in its own plane.
+    /// </summary>
+    internal readonly record struct Eye(Vector3 Centre, Vector3 Facing, Vector3 Axis, float Length, float Height);
+
+    /// <summary>
+    /// 1.4: the helmets whose eye lenses light up with the lamp, by name (tester report 2026-12-17: "the eyes glow in Fallout 4 when flashlight
+    /// on" for the X-01; the original cannot swap the helmet's texture when the lamp is switched, nor can this port, so a glow is drawn on each
+    /// lens instead). The X-01's two lenses measured on its own mesh (pa_x01_Helmet.mesh: the 24 triangles textured with the lens's flat dark
+    /// texels of PAHD_x01_D.dds, 12 an eye; FweMeitouCheck checks the numbers against the mesh).
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, Eye[]> Eyes = new Dictionary<string, Eye[]>
+    {
+        ["X-01"] =
+        [
+            new(new Vector3(0.6272f, 20.5337f, 1.1253f), new Vector3(0.848f, -0.357f, 0.391f), new Vector3(0.459f, 0.129f, -0.879f), 0.639f, 0.412f),
+            new(new Vector3(-0.5964f, 20.5832f, 1.1409f), new Vector3(-0.856f, -0.336f, 0.393f), new Vector3(-0.426f, 0.028f, -0.904f), 0.621f, 0.453f),
+        ],
     };
 
     /// <summary>
@@ -66,6 +87,6 @@ internal sealed class LensTracker : IPoseModifier
         var way = Vector3.TransformNormal(Ahead, toWorld);
         if (!float.IsFinite(at.X + at.Y + at.Z) || way.LengthSquared() < 1e-8f) return;
 
-        Lenses[id] = (at, Vector3.Normalize(way), Now);
+        Lenses[id] = (at, Vector3.Normalize(way), Now, toWorld);
     }
 }

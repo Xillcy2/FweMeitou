@@ -5,8 +5,8 @@ Brings the code parts of "Fallout: Wasteland Expedition" (Steam Workshop 3855662
 Meitou runs that mod's data as it is but ignores its RE_Kenshi plugins; this mod does their work with Meitou's
 mod API. It holds none of the original's files: the original must be subscribed and enabled above this mod,
 and the port reads the original's model, skeleton and sound files from its Workshop folder while the game runs.
-It is not made or endorsed by ReinOufer. The original's own texts (item names, dialogue) are in Chinese; this
-mod's own texts are in English.
+It is not made or endorsed by ReinOufer. The original's own texts (item names, descriptions, the races, the
+start and the patrol's quiz) are in Chinese; the port shows them in English (1.4) and its own texts are English.
 
 Needs the newest Meitou (built and tested on Meitou 0.33.0).
 
@@ -17,6 +17,13 @@ The Commonwealth:
 - Commonwealth start: Nora gets the signal pistol and 5 flares; each pilot is paired with her T-45, whose
   fusion core starts full.
 - The Commonwealth quiz recruits the whole patrol (5 pilots and 5 suits) into a new squad of yours.
+- 1.4: everything the original names or says in Chinese is shown in English: its 527 armour pieces and their
+  finishes, its guns, ammunition and fusion cores with their descriptions, its races, characters, faction,
+  start and the quiz (1,709 strings). Only what a player sees is changed; a text the original's author changes
+  later stays as the author wrote it.
+- 1.4: the original's items show their pictures in the inventory and the equipment slots (the power armour
+  pieces, its other armour and clothing, the guns, the ammunition, the fusion cores and cells): the original
+  keeps them in folders the game does not search for item pictures, so they were blank.
 - Power armour and the original's other armour get their quality values as the original's armour plugin set
   them (cut, blunt, pierce, stun, athletics, stealth by grade).
 - Vanilla clothes worn by the Fallout characters (Nora, the vault dweller race, Piper, Cait, Danse) use the
@@ -44,26 +51,41 @@ Power armour:
   the pilot's inventory). A full core lasts ten game days of walking and fighting. Without a charged core the
   suit only walks and does not fight.
 - The pilot comes out when the suit is destroyed, and is pulled out when knocked out.
-- A driven suit's steps sound like power armour (the original's own footstep sounds).
+- A driven suit's steps sound like power armour (the original's own footstep sounds), each as a foot lands
+  (1.3.3: before, they came every few paces walked, out of time with the legs).
 - A driven suit stands powered up when idle (the original's own clip: the pilot's head turns inside the
-  helmet). It is heavy: it walks slower than a person and runs no faster than about 7.5 mph.
+  helmet). It is heavy: it walks slower than a person and runs no faster than about 8.5 mph.
 - A suit with its gun out holds it as in Fallout 4, with the original's rifle clips: ready, single and
   automatic fire, reload, running with it. (Kenshi's aiming clip in the suits' skeleton is a melee swing: the
   gun stayed on the back and the suit "uppercut" when firing.) A shot or a reload moves only the arms and upper
   body; the hips and legs stay steady (1.3.2: the whole suit no longer jolts and circles with each shot).
 - Out of combat a driven suit keeps its gun lowered in its hands (standing: Fallout 4's relaxed rifle idle)
   instead of on its back, as in the original. When a fight ends it lowers the gun with Fallout 4's own
-  ready-to-relaxed clip first (1.3.2). The minigun and the gatling laser are held ready at the hip instead (the
-  rifle's relaxed clips twist a heavy gun). A suit switches between its standing and walking holds when its
-  legs start or stop walking.
+  ready-to-relaxed clip first (1.3.2). A suit switches between its standing and walking holds when its legs
+  start or stop walking.
+- 1.4: the minigun and the gatling laser have their own heavy-gun clips, as in Fallout 4 and the original:
+  held at the hip, fired, reloaded, lowered after a fight, held lowered standing, carried walking and running.
+  The original keeps them only inside its T45Pilot-placement.dll; the port reads them from there while the
+  game runs (nothing of them is shipped). Without that file, or with "Power armour heavy gun clips" off, the
+  heavy guns are held as the rifle is.
+- 1.4: the gatling laser's and the minigun's barrels spin up as they fire and run down after the last shot (any
+  character carrying one, not only the suits).
+- 1.4: the gatling laser fires faster: 6.5 shots a second by default (a slider, 2.5 to 10; the game fires every
+  gun 2.5 a second). Its damage, range, 500 shots a core and reload are the original's.
+- 1.3.3: walking and running with its gun, a suit plays Fallout 4's own walking and running rifle clips, in
+  step with its legs (before, the arms, torso and head held still while the legs walked). Standing ready and
+  walking, the whole suit takes the Fallout pose, so its armour no longer turns away from the frame at the
+  waist. In the relaxed idle the laser rifle sits a little lower in the hands than when moving. (1.4: the laser
+  rifle sits 0.1 lower in the hands in every pose.)
 - 1.3.2: every change of hold (aiming, a shot, a reload, lowering the gun, setting off, stopping) blends from
   the pose last drawn, so the suit no longer flashes through Kenshi's own pose between two of them. The gun
   poses follow the game clock: they pause with the game and keep pace at 2x and 3x speed.
 - The fusion core shows in the round port on the suit's back while it is in the belt slot (the original's own
-  place for it).
+  place for it; 1.4: a little higher, 0.05).
 - The headlamp sits in the lens of each helmet (the original's place for each of the seven helmets: T-45,
   T-51b, T-60, X-01, X-02, Raider, Hellfire); it glows, throws a faint beam and at night lights the ground
-  ahead. A suit without a power armour helmet has no headlamp.
+  ahead. A suit without a power armour helmet has no headlamp. 1.4: the X-01's eye lenses light up with its
+  lamp, as in Fallout 4 (the helmet's texture cannot be switched, so each lens gets a glow of its own size).
 - The pilot inside a suit is never seen, on an upper floor or aboard the Vertibird either.
 - The suits stay suits in the new game's character editor: they are left out of it (the editor could only
   show a suit as a person, and confirming made it one).
@@ -100,11 +122,23 @@ The Vertibird:
   aircraft and the drop-off are marked on the world map.
 
 Laser guns:
-- The AER9 laser rifle and the gatling laser fire red beams: each shot is a solid beam from the muzzle to the
-  one it is aimed at for a moment, and a red streak follows the bolt to where it strikes, with a flash of red
+- The AER9 laser rifle and the gatling laser fire red beams: each shot is a solid beam from the muzzle to
+  where the bolt will strike (the one it is aimed at, or the hill, wall or body in its way) for a moment, and
+  a red streak follows the bolt to where it strikes, with a flash of red
   light where it leaves the gun and where it hits, sparks at the hit, and the one it hits glows red.
+- 1.3.3: ranged fighters (everyone who shoots, not only the suits; turrets keep the game's own aim) no longer shoot through a
+  hill or ridge, or into a dead or downed body lying between them and their target: they move for a clear
+  shot, as the game already has them do for a wall. The Vertibird's door gun lets go of a target the moment
+  it falls.
 - The laser guns sound as in the original (its three AER9 shots, read from its NoraLaserFX.dll; the crossbow
   sound of the original's data is left out for them).
+- 1.4: a laser kill turns the dead to ash, as in Fallout 4: a bright red flare, the body glowing red-hot, sparks,
+  ash and smoke, and in a second and a half it has sunk away, leaving a heap of grey ash. A laser kill is one the
+  bolt itself makes or, as Kenshi knocks people out long before it kills them and shooters leave the downed
+  alone, a death of laser wounds: someone downed by a laser bolt who bleeds out while still down, with no other
+  blow since. Not someone knocked out, starved, or finished by a blade. The body is kept where it lay, with its
+  gear: click there (the heap) to loot it. Saved with the game (a load forgets laser wounds not yet fatal).
+  "Lasers turn the dead to ash" off: bodies stay as they fall.
 
 
 SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
@@ -119,8 +153,12 @@ SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
                                          (On)
   Power armour powered idle              A driven suit stands powered up. (On)
   Power armour heavy pace                A driven suit walks slower than a person and runs no faster than
-                                         about 7.5 mph. (On)
+                                         about 8.5 mph. (On)
   Power armour gun poses                 A suit holds its gun as in Fallout 4. (On)
+  Power armour heavy gun clips           The minigun and gatling laser with their own clips (1.4). (On)
+  Spinning barrels                       The heavy guns' barrels spin when they fire (1.4). (On)
+  Gatling laser fire rate                Shots a second, 2.5 to 10 (1.4). (6.5)
+  Lasers turn the dead to ash            (1.4) (On)
   Power armour gun in hands              Out of combat a suit holds its gun lowered, not on its back. (On)
   Fusion cores run down                  Off: cores never run down (a suit still needs one). (On)
   Power armour is not staggered          (On)
@@ -130,6 +168,8 @@ SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
   Vertibird can be shot down             Enemies may attack the people aboard; their hits strike the hull.
                                          (On)
   Laser beams                            The laser guns' beams, flashes and glow. (On)
+  Ranged fighters need a clear shot      Nobody shoots through hills or into bodies on the ground between
+                                         them and their target. For every ranged fighter. (On)
   Sounds                                 The original's Vertibird and power armour sounds. (On)
   Camera follows the Vertibird           While your people fly in it. (On)
 
@@ -160,7 +200,8 @@ CONSOLE
 GOOD TO KNOW
 ------------
 - Saved in the save game: the pilot/suit pairs, whether the start kit was given, who is inside which suit,
-  the headlamps, the Vertibird (where it is and flies, its hull, its drop-off, who is aboard). Without the mod
+  the headlamps, the Vertibird (where it is and flies, its hull, its drop-off, who is aboard), the laser-ashed
+  (1.4). Without the mod
   the save loads as normal; with a save of an older build of this mod the mod starts its own state fresh
   (pilots who were inside are outside, no Vertibird).
 - At load the mod checks 195 records of the original. A part whose records are missing switches itself off and
@@ -170,9 +211,6 @@ GOOD TO KNOW
   - the pilot's name tag, which shows at the suit's feet;
   - the Fallout dodges and the rifle-butt strike (Meitou does not let a mod change which clip a technique
     plays);
-  - the minigun's and the gatling laser's own poses and the gatling laser's spinning barrels (the original keeps
-    the heavy-gun clips inside its T45Pilot-placement.dll in its own format, not in a skeleton file; here they
-    are held and fired as the rifle is);
   - the headlamp's lit glass: the original draws the lens with its own shader and projects a light pattern onto
     what the beam hits; here the lens shows a glow spot and the beam is a plain light;
   - the 10mm pistol and the assault rifle are plain Kenshi guns here: the original's own code held them, aimed
