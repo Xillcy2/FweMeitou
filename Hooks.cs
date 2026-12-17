@@ -31,6 +31,8 @@ internal static class Hooks
             Prefix: new HarmonyMethod(typeof(SuitLook), nameof(SuitLook.EditPrefix))),
         new("suits left out of the start's editor", "Meitou.Game.Editor.CharacterEditorPanel.OpenEditor(EditKind, IReadOnlyList<CharacterId>, CharacterId, bool, bool)",
             SuitLook.OpenEditorTarget, Prefix: new HarmonyMethod(typeof(SuitLook), nameof(SuitLook.OpenEditorPrefix))),
+        new("laser shots without the crossbow sound", "Meitou.Game.Audio.CharacterAudio.PlayCombatSound(CharacterSounds, in SoundEvent, Vector3)",
+            LaserSound.ShotSoundTarget, Prefix: new HarmonyMethod(typeof(LaserSound), nameof(LaserSound.ShotSoundPrefix))),
     ];
 
     /// <summary>

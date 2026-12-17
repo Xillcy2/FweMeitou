@@ -91,6 +91,8 @@ internal sealed class FweMeitouSystem : ISnapshotSource, IModSaveData, IStateHas
         Piloting = new Piloting(this);
         Vertibird = new Vertibird(this);
         Current = this;
+        // A new world's characters: none is a hidden pilot of the last world's.
+        PilotHider.Hidden = new HashSet<CharacterId>();
     }
 
     /// <summary>

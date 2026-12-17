@@ -10,8 +10,10 @@ namespace FweMeitou;
 /// The laser guns' look (session 4): the original's AER9 laser rifle and gatling laser shoot bolts with its <c>LaserPulse.mesh</c>; the original
 /// drew a beam behind them with NoraLaserFX.dll. Here Meitou's own display: a red ribbon trail on each such bolt from the muzzle to where it
 /// ends, a red flash of light where it leaves the gun and where it strikes, sparks at the strike, and the character it hits glowing red for a
-/// moment. Display only, on the host thread (the projectile and hit feeds and the frame): the simulation and the saves never see it. The
-/// original's laser shot sound is inside its DLL, not a loose file, so there is none (the guns keep the crossbow's sound the data gives them).
+/// moment. Display only, on the host thread (the projectile and hit feeds and the frame): the simulation and the saves never see it.
+/// 1.2 (tester report: "is it possible for the laser to be a solid beam like in game"): each shot also draws a solid beam at once, from the muzzle
+/// to the first character on the shot's line (or where the bolt lands, once known), for a sixth of a second, as Fallout's lasers; and the
+/// original's own shot sound plays (<see cref="LaserSound"/>) instead of the crossbow's.
 /// </summary>
 internal static class LaserFx
 {
@@ -32,9 +34,9 @@ internal static class LaserFx
 
     internal static readonly TrailStyle Beam = new()
     {
-        Width = 1.4f,
-        EndWidth = 0.5f,
-        Seconds = 0.22f,
+        Width = 1.1f,
+        EndWidth = 0.4f,
+        Seconds = 0.14f,
         Colour = new Vector4(4f, 0.3f, 0.18f, 1f),
         EndColour = new Vector4(2f, 0.05f, 0.03f, 0f),
     };
@@ -55,6 +57,23 @@ internal static class LaserFx
     static readonly List<(Vector3 At, float Intensity, float Radius, double Start, double Until)> s_flashes = [];
 
     static readonly List<WorldLight> s_lamps = [];
+
+    /// <summary>
+    /// The solid beams shown now (1.2): the bolt's id, from the muzzle to its end, whether that end is the bolt's own (it landed), and the real
+    /// seconds it shows from and until.
+    /// </summary>
+    static readonly List<(int Id, Vector3 From, Vector3 To, bool Landed, double Start, double Until)> s_beams = [];
+
+    /// <summary>
+    /// How long a solid beam shows, and the longest one drawn when nothing is on the shot's line (units).
+    /// </summary>
+    const double SolidSeconds = 0.16;
+    const float SolidReach = 1400, SolidMiss = 320;
+
+    /// <summary>
+    /// The last frame's characters (the solid beam's line is tested against them).
+    /// </summary>
+    static Meitou.Simulation.WorldSnapshot? s_snapshot;
     static double s_clock;
     static int s_world = -1;
 
@@ -90,6 +109,12 @@ internal static class LaserFx
             {
                 Bolts++;
                 if (s_meshes.Count < 32 && s_meshes.Add(e.Mesh ?? "")) c.Log($"bolt mesh seen: {e.Mesh} ({(IsLaser(e.Mesh) ? "a laser's" : "not a laser's")})");
+                // Who fires lasers now (their crossbow sound is left out, LaserSound.ShotSoundPrefix).
+                if (!e.Shooter.IsNone)
+                {
+                    if (IsLaser(e.Mesh)) LaserSound.LaserShooters[e.Shooter] = 0;
+                    else LaserSound.LaserShooters.TryRemove(e.Shooter, out _);
+                }
             }
 
             switch (e.Change)
@@ -106,12 +131,15 @@ internal static class LaserFx
                     }
 
                     Flash(e.Position, 3f, 220, 0.09);
+                    Solid(e);
+                    LaserSound.Play(c, e.Position);
                     break;
                 // Its end: where it stuck, struck a body or ran out (a stuck bolt cleared later, at speed 0, ended when it stuck).
                 case ProjectileChange.Landed or ProjectileChange.Gone
                     when s_flying.Remove(e.Id) || IsLaser(e.Mesh) && (e.Change == ProjectileChange.Landed || e.Speed > 0):
                     c.StopTrail(EffectAnchor.Projectile(e.Id));
                     s_recent[e.Id] = s_clock;
+                    Landed(e.Id, e.Position);
                     Flash(e.Position, 2.5f, 160, 0.14);
                     Fx.Play(c, Fx.Sparks, EffectAnchor.At(e.Position).Scaled(0.8f), 0.25f, new Vector3(2f, 0.35f, 0.2f));
                     break;
@@ -133,6 +161,61 @@ internal static class LaserFx
         }
     }
 
+    /// <summary>
+    /// A laser shot's solid beam: from the muzzle along the shot to the first character it passes within a body's width of (the one it is meant
+    /// for, nearly always), else a short way ahead until the bolt's end is known.
+    /// </summary>
+    static void Solid(in ProjectileEvent e)
+    {
+        if (s_beams.Count >= MaxBeams || e.Direction.LengthSquared() < 1e-6f) return;
+
+        var way = Vector3.Normalize(e.Direction);
+        float best = SolidReach;
+        bool hit = false;
+        if (s_snapshot is { } snapshot)
+        {
+            foreach (var who in snapshot.Characters)
+            {
+                if (who.Id == e.Shooter) continue;
+                var chest = who.Position + new Vector3(0, 12, 0);
+                float t = Vector3.Dot(chest - e.Position, way);
+                if (t < 4 || t >= best) continue;
+                var off = chest - (e.Position + way * t);
+                // Within a body: 4.5 units to the side, from the feet to the head up and down.
+                if (off.X * off.X + off.Z * off.Z > 4.5f * 4.5f || MathF.Abs(off.Y) > 10) continue;
+                best = t;
+                hit = true;
+            }
+        }
+
+        var to = e.Position + way * (hit ? best : SolidMiss);
+        s_beams.Add((e.Id, e.Position, to, false, s_clock, s_clock + SolidSeconds));
+        SolidBeams++;
+    }
+
+    /// <summary>
+    /// A bolt ended at <paramref name="at"/>: its beam ends there if that is nearer than where it was drawn to (or nothing was on its line), and shows
+    /// a moment longer.
+    /// </summary>
+    static void Landed(int id, Vector3 at)
+    {
+        for (int i = s_beams.Count - 1; i >= 0; i--)
+        {
+            var b = s_beams[i];
+            if (b.Id != id || b.Landed) continue;
+
+            float drawn = Vector3.Distance(b.From, b.To), real = Vector3.Distance(b.From, at);
+            var to = real < drawn - 1 || drawn <= SolidMiss + 1 ? at : b.To;
+            s_beams[i] = (b.Id, b.From, to, true, b.Start, Math.Max(b.Until, s_clock + 0.06));
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Solid beams drawn (the status line).
+    /// </summary>
+    internal static int SolidBeams;
+
     static void Flash(Vector3 at, float intensity, float radius, double seconds) =>
         s_flashes.Add((at, intensity, radius, s_clock, s_clock + seconds));
 
@@ -142,12 +225,30 @@ internal static class LaserFx
     internal static void Frame(ModFrame frame, ModContext c)
     {
         s_clock += frame.Seconds;
+        s_snapshot = frame.Snapshot;
         if (frame.WorldNumber != s_world)
         {
             s_world = frame.WorldNumber;
             s_flying.Clear();
             s_recent.Clear();
             s_flashes.Clear();
+            s_beams.Clear();
+            LaserSound.LaserShooters.Clear();
+        }
+
+        // The solid beams: a bright core and a wider red glow, fading out.
+        for (int i = s_beams.Count - 1; i >= 0; i--)
+        {
+            var b = s_beams[i];
+            if (s_clock >= b.Until || !Options.Current.LaserBeams)
+            {
+                s_beams.RemoveAt(i);
+                continue;
+            }
+
+            float left = (float)Math.Clamp((b.Until - s_clock) / SolidSeconds, 0, 1);
+            c.AddTracer(b.To, b.From, 0.45f, new Vector4(6f, 1.6f, 1.2f, left));
+            c.AddTracer(b.To, b.From, 1.6f, new Vector4(3f, 0.25f, 0.15f, 0.55f * left));
         }
 
         if (s_recent.Count > 0)
@@ -177,5 +278,5 @@ internal static class LaserFx
         if (s_lamps.Count > 0) c.Meshes.Lamps(s_lamps);
     }
 
-    internal static string Status() => $"laser beams {(Options.Current.LaserBeams ? "on" : "off")}: {Beams} beams of {Bolts} bolts seen, {Glows} of {BoltHits} bolt hits glowed, {s_flying.Count} in flight";
+    internal static string Status() => $"laser beams {(Options.Current.LaserBeams ? "on" : "off")}: {Beams} beams ({SolidBeams} solid) of {Bolts} bolts seen, {Glows} of {BoltHits} bolt hits glowed, {s_flying.Count} in flight; laser sound {LaserSound.Note}, {LaserSound.Played} played, {LaserSound.Muted} crossbow sounds left out";
 }

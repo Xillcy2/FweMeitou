@@ -16,9 +16,9 @@ namespace FweMeitou;
 internal sealed class LensTracker : IPoseModifier
 {
     /// <summary>
-    /// The suits whose lamp is on (set once a frame by the host's thread, replaced whole).
+    /// The suits whose lamp is on, with their helmet's lens (model space of the binding pose; set by the host's thread, replaced whole).
     /// </summary>
-    internal static volatile IReadOnlySet<CharacterId> Wanted = new HashSet<CharacterId>();
+    internal static volatile IReadOnlyDictionary<CharacterId, Vector3> Wanted = new Dictionary<CharacterId, Vector3>();
 
     /// <summary>
     /// Each wanted suit's lens: world position, the way it shines, and when it was read (seconds on <see cref="Now"/>).
@@ -26,15 +26,26 @@ internal sealed class LensTracker : IPoseModifier
     internal static readonly ConcurrentDictionary<CharacterId, (Vector3 At, Vector3 Way, double When)> Lenses = new();
 
     /// <summary>
-    /// The lens in the frame's binding pose, from the head bone's binding place (model space, units; the frame faces +z): above the visor at the
-    /// helmet's front.
+    /// Each power armour helmet's lens in the frame's binding pose (model space, units; the frame faces +z), by the helmet's record: the
+    /// original's own table (T45Pilot-placement.dll, the headlamp's seven helmets, carried by Bip01 Head). 1.1 used one guessed point over the
+    /// head for every helmet, so the light came from the wrong place on all but the T-45 (tester report 2026-12-16): the T-60's lamp is on the
+    /// right of its brow, the raider helmet's on the left.
     /// </summary>
-    internal static Vector3 LensFromHead = new(0, 1.35f, 1.55f);
+    internal static readonly IReadOnlyDictionary<string, (Vector3 Lens, bool Warm, string Name)> Helmets = new Dictionary<string, (Vector3, bool, string)>
+    {
+        ["5100012-PowerArmorKenshi.mod"] = (new Vector3(0.6033f, 21.5617f, 0.8197f), true, "T-45"),
+        ["5100110-PowerArmorKenshi.mod"] = (new Vector3(0.0004f, 21.722f, 0.6697f), false, "T-51b"),
+        ["5100120-PowerArmorKenshi.mod"] = (new Vector3(0.9257f, 21.6004f, 0.8195f), false, "T-60"),
+        ["5100130-PowerArmorKenshi.mod"] = (new Vector3(0.0503f, 20.5837f, 1.2228f), false, "X-01"),
+        ["5100140-PowerArmorKenshi.mod"] = (new Vector3(0.0532f, 20.6155f, 0.8397f), false, "X-02"),
+        ["5100150-PowerArmorKenshi.mod"] = (new Vector3(-1.2227f, 20.8344f, 1.3402f), false, "Raider"),
+        ["5100160-PowerArmorKenshi.mod"] = (new Vector3(-0.0437f, 20.779f, 0.6611f), false, "Hellfire"),
+    };
 
     /// <summary>
-    /// The way the lamp shines in the binding pose: ahead and a little down.
+    /// The way the lamp shines in the binding pose (the original's: ahead, 0.12 down per unit).
     /// </summary>
-    static readonly Vector3 Ahead = Vector3.Normalize(new Vector3(0, -0.22f, 1));
+    static readonly Vector3 Ahead = Vector3.Normalize(new Vector3(0, -0.12f, 1));
 
     static readonly ConditionalWeakTable<SkeletonRig, StrongBox<int>> s_head = new();
 
@@ -43,7 +54,7 @@ internal sealed class LensTracker : IPoseModifier
     public void ModifyPalette(in PoseModifierContext context, Span<Matrix4x4> palette)
     {
         var wanted = Wanted;
-        if (wanted.Count == 0 || context.IsPortrait || GunPose.IdOf(context.CharacterKey) is not { } id || !wanted.Contains(id)) return;
+        if (wanted.Count == 0 || context.IsPortrait || GunPose.IdOf(context.CharacterKey) is not { } id || !wanted.TryGetValue(id, out var lens)) return;
 
         var rig = context.Rig;
         int head = s_head.GetValue(rig, r => new StrongBox<int>(r.Handle("Bip01 Head") ?? -1)).Value;
@@ -51,7 +62,7 @@ internal sealed class LensTracker : IPoseModifier
 
         // The palette maps the binding pose's model space to the posed one; the world matrix places the character.
         var toWorld = palette[head] * context.World;
-        var at = Vector3.Transform(rig.BindPosition[head] + LensFromHead, toWorld);
+        var at = Vector3.Transform(lens, toWorld);
         var way = Vector3.TransformNormal(Ahead, toWorld);
         if (!float.IsFinite(at.X + at.Y + at.Z) || way.LengthSquared() < 1e-8f) return;
 

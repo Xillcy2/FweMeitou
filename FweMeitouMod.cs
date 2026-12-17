@@ -84,6 +84,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
             // The suits' Fallout gun poses and the headlamp's lens (display only; Meitou 0.33's pose modifiers).
             c.AddPoseModifier(new GunPose());
             c.AddPoseModifier(new LensTracker());
+            c.AddPoseModifier(new PilotHider());
             c.AddFrame(GunPose.Frame);
             on.Add("power armour piloting" + (Piloting.CoreOk ? "" : " (fusion core record missing: suits never need one)"));
         }
@@ -108,8 +109,9 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
         c.AddFrame(frame => LaserFx.Frame(frame, c));
         on.Add("laser beams");
 
-        // The original's own sounds, read from its VBFlight.pcm in the background (never shipped).
+        // The original's own sounds, read from its VBFlight.pcm and (1.2, the laser shots) NoraLaserFX.dll in the background (never shipped).
         Sounds.Start(Original.Folder);
+        LaserSound.Start(Original.Folder);
         if (Sounds.Note.StartsWith("off", StringComparison.Ordinal)) off.Add($"sounds ({Sounds.Note[5..]})");
         else on.Add("sounds");
 
@@ -268,7 +270,7 @@ public sealed class FweMeitouMod : IMod, IModDataPhase
 
     static string Console(IReadOnlyList<string> args) => (args.Count > 0 ? args[0] : "status") switch
     {
-        "status" => Status() + $"; {GunPose.Status()}; {PilotingUi.LampStatus()}; suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
+        "status" => Status() + $"; {GunPose.Status()}; {PilotingUi.LampStatus()}; pilots hidden {PilotHider.Hidden.Count} ({PilotHider.Posed} poses); suit look {(SuitLook.On ? "on" : "off")} ({SuitLook.CoresShown} cores placed, {SuitLook.EditsKept} suit edits kept, {SuitLook.SuitsLeftOut} suits left out of the editor); armour values {(ArmourQuality.On ? "on" : "off")}; clothing fit {(Clothing.On ? "on" : "off")} ({Clothing.Swapped} swaps); whole patrol {(GroupRecruit.Wired ? "wired" : "not wired")}",
         "check" => RecordCheck.Last?.Describe() ?? "no record check ran",
         "original" => Original.Folder is { } f ? $"{f} ({Original.Why})" : $"not found: {Original.Why}",
         var other => $"unknown: {other} (fwe status | check | original | suits | enter [now] | exit [now] | lamp on|off | vb ...)",

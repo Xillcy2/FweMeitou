@@ -33,12 +33,14 @@ internal static class SuitLook
     internal static int CoresShown, EditsKept, SuitsLeftOut;
 
     /// <summary>
-    /// The bone the core is held by, and where it sits in the frame's binding pose (model space, units; the frame faces +z): its long axis (the
-    /// mesh's y, 2 units) along the back, out of the housing behind the spine.
+    /// The bone the core is held by, and where it sits in the frame's binding pose (model space, units; the frame faces +z). 1.2: the original's
+    /// own numbers (T45Pilot-placement.dll, the fusion core's mount: bone <c>PA_Wheel</c>, the mesh at (-0.00223, 15.62, -3.501) turned so its
+    /// long axis (the mesh's y) points forward into the housing, Ogre <c>Quaternion.FromAxes(UNIT_X, UNIT_Z, -UNIT_Y)</c>). 1.1 guessed
+    /// PA_Tank_Armor, 0.7 units lower and turned the other way: the core sat under the round port, end out (tester report 2026-12-16).
     /// </summary>
-    internal const string CoreBone = "PA_Tank_Armor";
+    internal const string CoreBone = "PA_Wheel";
 
-    internal static Matrix4x4 CorePose = Matrix4x4.CreateRotationX(-MathF.PI / 2) * Matrix4x4.CreateTranslation(0.03f, 14.9f, -3.5f);
+    internal static Matrix4x4 CorePose = Matrix4x4.CreateRotationX(MathF.PI / 2) * Matrix4x4.CreateTranslation(-0.00223f, 15.62f, -3.501f);
 
     /// <summary>
     /// <c>CharacterAppearance.Build(GameDatabase, string, string, CharacterOptions?)</c> (a look from its record and loadout), or null.

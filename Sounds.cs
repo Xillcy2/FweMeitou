@@ -248,15 +248,22 @@ internal static class Sounds
     /// Plays <paramref name="clip"/> once at <paramref name="at"/>, heard to <paramref name="reach"/> units, when the sounds are on, the clip is
     /// read, and the place is within earshot; null otherwise (and always without audio, as headless).
     /// </summary>
-    internal static ModStream? Once(ModContext c, Sfx clip, Vector3 at, float volumeDb, float reach)
-    {
-        if (!Options.Current.Sounds || Samples(clip) is not { } samples || c.Streams.HeardDistanceSquared(at) > reach * reach) return null;
+    internal static ModStream? Once(ModContext c, Sfx clip, Vector3 at, float volumeDb, float reach) =>
+        Samples(clip) is { } samples ? Once(c, samples, Rate, at, volumeDb, reach) : null;
 
-        var stream = c.Streams.Play(new ClipStream(samples, false), Rate, at, volumeDb, reach);
+    /// <summary>
+    /// Plays <paramref name="samples"/> (mono, <paramref name="rate"/> a second) once at <paramref name="at"/>, as <see cref="Once(ModContext, Sfx,
+    /// Vector3, float, float)"/> (1.2: the laser shots, 32 kHz).
+    /// </summary>
+    internal static ModStream? Once(ModContext c, short[] samples, int rate, Vector3 at, float volumeDb, float reach)
+    {
+        if (!Options.Current.Sounds || c.Streams.HeardDistanceSquared(at) > reach * reach) return null;
+
+        var stream = c.Streams.Play(new ClipStream(samples, false), rate, at, volumeDb, reach);
         if (stream is null) return null;
 
         Started++;
-        s_once.Add((stream, s_clock + samples.Length / (double)Rate + 0.25));
+        s_once.Add((stream, s_clock + samples.Length / (double)rate + 0.25));
         return stream;
     }
 

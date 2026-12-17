@@ -36,6 +36,7 @@ if (mode is "all" or "vertibird") CheckVertibird();
 if (mode is "all" or "shootdown") CheckShootDown();
 if (mode is "all" or "sounds") CheckSounds();
 if (mode is "all" or "lasers") CheckLasers();
+if (mode is "all" or "fixes12") CheckFixes12();
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures;
@@ -218,8 +219,10 @@ void CheckPiloting()
     Check(p.QueuedForTest() == 2, $"piloting: both of a driven suit's gains (melee attack, toughness) wait for its pilot ({p.QueuedForTest()} queued)");
 
     Check(p.Defence(new DefenceChoiceAsk(1, enemy, suit, 0, 0, 0, false, 0.5f, 0.5f, -1)) == -1, "piloting: no defence picked stays none");
-    Check(Piloting.PilotSkills.Length == 15 && !Piloting.PilotSkills.Contains(StatsEnumerated.Strength) && !Piloting.PilotSkills.Contains(StatsEnumerated.Toughness),
-        "piloting: the pilot drives with 15 combat skills; the suit keeps its strength and toughness");
+    Check(Piloting.PilotSkills.Length == 26 && Piloting.PilotSkills.Distinct().Count() == 26 && Piloting.PilotSkills.Contains(StatsEnumerated.Medic)
+          && Piloting.PilotSkills.Contains(StatsEnumerated.Robotics) && !Piloting.PilotSkills.Contains(StatsEnumerated.Strength)
+          && !Piloting.PilotSkills.Contains(StatsEnumerated.Toughness) && !Piloting.PilotSkills.Contains(StatsEnumerated.Athletics),
+        "piloting: the pilot drives with 15 combat and 11 work skills (first aid, robotics...); the suit keeps its strength, toughness, athletics");
     Check(Math.Abs(Piloting.ChargesPerHour * 240 - 500) < 1e-9, "piloting: a full fusion core (500) lasts 240 game hours of activity");
     p.Filters = FilterView.None;
     Check(p.Allows(Ask(pilot, enemy)) && p.Reaction(Blow(suit)) == BlowReactionKind.Heavy, "piloting: with nothing known, every filter leaves the game alone");
@@ -625,6 +628,81 @@ void CheckLasers()
         "lasers: the original's LaserPulse bolt is a laser's, a crossbow bolt is not");
     Check(LaserFx.MaxBeams is > 0 and < 64 && LaserFx.Beam.Seconds is > 0 and <= 5 && LaserFx.Beam.Colour.X <= 4 && LaserFx.Beam.Width > 0,
         $"lasers: {LaserFx.MaxBeams} beams at most (Meitou keeps 64 trails for all mods), each point fading in {LaserFx.Beam.Seconds} s");
+}
+
+void CheckFixes12()
+{
+    // 1.2 (tester report 2026-12-16, second round): the core, the headlamp, the hidden pilot, the laser's own sound.
+    if (originalFolder is not { } folder || !Directory.Exists(folder))
+    {
+        Check(false, $"fixes12: the original's folder was not found ({Original.Why}; give --original=<folder>)");
+        return;
+    }
+
+    // The core's bone is in the suits' skeletons, and the core (the original's numbers, model space) sits on that bone's place in the frame.
+    foreach (string file in new[] { "pa_t45_actions", "pa_t45_drive", "pa_skeleton" })
+    {
+        string path = Path.Combine(folder, "character", "meshes", file, file + ".skeleton");
+        if (!File.Exists(path)) { Check(false, $"fixes12: {file}.skeleton not found"); continue; }
+        var rig = new Meitou.Data.Characters.SkeletonRig(Meitou.Data.Ogre.OgreSkeletonReader.Read(File.ReadAllBytes(path)));
+        int wheel = rig.Handle(SuitLook.CoreBone) ?? -1, head = rig.Handle("Bip01 Head") ?? -1;
+        var core = SuitLook.CorePose.Translation;
+        float d = wheel >= 0 ? Vector3.Distance(core, rig.BindPosition[wheel]) : float.NaN;
+        Check(wheel >= 0 && d < 2.5f, $"fixes12: {file}: the core's bone {SuitLook.CoreBone} is there and the core sits {d:0.00} units from it");
+        var axis = Vector3.TransformNormal(Vector3.UnitY, SuitLook.CorePose);
+        Check(Vector3.Distance(axis, Vector3.UnitZ) < 1e-4f, $"fixes12: the core's long axis points forward into the frame ({axis.X:0.##}, {axis.Y:0.##}, {axis.Z:0.##})");
+        if (head < 0) { Check(false, $"fixes12: {file}: no Bip01 Head"); continue; }
+
+        // Every helmet's lens is at the head (within 4 units of the head bone, in front of it, above the jaw), and the hidden pose puts the roots
+        // 500 m down.
+        var far = LensTracker.Helmets.Where(h => Vector3.Distance(h.Value.Lens, rig.BindPosition[head]) > 4 || h.Value.Lens.Z < rig.BindPosition[head].Z - 1)
+            .Select(h => h.Value.Name).ToList();
+        Check(far.Count == 0, $"fixes12: {file}: the 7 helmets' lenses are at the head ({(far.Count == 0 ? "all" : "not: " + string.Join(", ", far))}; head at {rig.BindPosition[head].Y:0.0} up)");
+        var pose = PilotHider.HiddenPose(rig);
+        int roots = Enumerable.Range(0, rig.BoneCount).Count(h => pose.Set[h]);
+        Check(roots > 0 && Enumerable.Range(0, rig.BoneCount).Where(h => pose.Set[h]).All(h => pose.Position[h].Y < -4000 && rig.Parent[h] < 0),
+            $"fixes12: {file}: a hidden pilot's pose sets its {roots} root bone(s) {PilotHider.Depth / 10:0} m down");
+    }
+
+    // The lens table against the helmets' own meshes: each lens is on or just in front of its helmet (the mesh's box, 1 unit of slack).
+    foreach (var (id, helmet) in LensTracker.Helmets)
+    {
+        string name = helmet.Name switch { "T-45" => "t45", "T-51b" => "t51", "T-60" => "t60", "X-01" => "x01", "X-02" => "x02", "Raider" => "raider", _ => "hellfire" };
+        string path = Path.Combine(folder, "character", "meshes", "pa_modules", $"pa_{name}_Helmet.mesh");
+        var box = MeshBounds(path);
+        bool on = box is { } b && helmet.Lens.X >= b.Min.X - 1 && helmet.Lens.X <= b.Max.X + 1 && helmet.Lens.Y >= b.Min.Y - 1
+                  && helmet.Lens.Y <= b.Max.Y + 1 && helmet.Lens.Z >= b.Min.Z - 1 && helmet.Lens.Z <= b.Max.Z + 1;
+        Check(on, $"fixes12: {helmet.Name} ({id}): the lens {helmet.Lens} is on its helmet mesh {(box is { } bb ? $"({bb.Min} to {bb.Max})" : "(not read)")}");
+    }
+
+    // The laser shots from the original's DLL: three, mono 32 kHz, sound; a damaged file gives nothing.
+    string dll = Path.Combine(folder, LaserSound.FileName);
+    var shots = File.Exists(dll) ? LaserSound.Read(File.ReadAllBytes(dll), out string why) : null;
+    Check(shots is { Length: 3 } && shots.All(x => Rms(x) > 0.02f && x.Length > LaserSound.Rate),
+        $"fixes12: {LaserSound.FileName} gives the 3 AER9 shots ({(shots is null ? "none" : string.Join(", ", shots.Select(x => $"{x.Length / (double)LaserSound.Rate:0.00}s rms {Rms(x):0.000}")))})");
+    var junk = new byte[4096];
+    new Random(5).NextBytes(junk);
+    junk[0] = (byte)'M';
+    junk[1] = (byte)'Z';
+    Check(LaserSound.Resource(junk, 10, 101) is null && LaserSound.Resource([], 10, 101) is null, "fixes12: a damaged file gives no shot, never an exception");
+    Check(LaserSound.ShotSoundTarget() is not null, "fixes12: the game's combat sound player is there (the crossbow sound under a laser shot is left out)");
+}
+
+static float Rms(short[] s) => s.Length == 0 ? 0 : (float)Math.Sqrt(s.Average(x => (x / 32768.0) * (x / 32768.0)));
+
+// The bounding box of an Ogre mesh (its M_MESH_BOUNDS chunk: 0x9000, 34 bytes), or null.
+static (Vector3 Min, Vector3 Max)? MeshBounds(string path)
+{
+    if (!File.Exists(path)) return null;
+    var d = File.ReadAllBytes(path);
+    for (int k = 0; k + 34 <= d.Length; k++)
+    {
+        if (d[k] != 0x00 || d[k + 1] != 0x90 || BitConverter.ToInt32(d, k + 2) != 34) continue;
+        Vector3 V(int at) => new(BitConverter.ToSingle(d, at), BitConverter.ToSingle(d, at + 4), BitConverter.ToSingle(d, at + 8));
+        return (V(k + 6), V(k + 18));
+    }
+
+    return null;
 }
 
 static bool Near(float a, float b) => Math.Abs(a - b) < 1e-5f;

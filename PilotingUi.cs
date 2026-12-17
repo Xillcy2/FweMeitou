@@ -75,39 +75,56 @@ internal sealed class PilotingUi : IUiExtension
         {
             if (s_shown) context.Meshes.Lamps([]);
             s_shown = false;
-            if (LensTracker.Wanted.Count > 0) LensTracker.Wanted = new HashSet<CharacterId>();
+            if (LensTracker.Wanted.Count > 0) LensTracker.Wanted = new Dictionary<CharacterId, Vector3>();
             if (!LensTracker.Lenses.IsEmpty) LensTracker.Lenses.Clear();
             return;
         }
 
-        if (!ReferenceEquals(s_wantedOf, view))
-        {
-            s_wantedOf = view;
-            LensTracker.Wanted = view.Lamps;
-            foreach (var id in LensTracker.Lenses.Keys)
-                if (!view.Lamps.Contains(id)) LensTracker.Lenses.TryRemove(id, out _);
-        }
-
-        double now = LensTracker.Now;
-        var lamps = new List<WorldLight>(view.Lamps.Count * 2);
+        // The lit suits' helmets: the lens is the worn helmet's (a suit without a power armour helmet has no lamp, as in the original).
+        var wanted = new Dictionary<CharacterId, Vector3>();
+        var helmets = new Dictionary<CharacterId, (Vector3 Lens, bool Warm, string Name)>();
+        int bare = 0;
         foreach (var c in frame.Snapshot.Characters)
         {
             if (!view.Lamps.Contains(c.Id)) continue;
+            if (HelmetOf(c.Appearance) is { } helmet)
+            {
+                wanted[c.Id] = helmet.Lens;
+                helmets[c.Id] = helmet;
+            }
+            else bare++;
+        }
+
+        s_bare = bare;
+        if (!Same(LensTracker.Wanted, wanted))
+        {
+            LensTracker.Wanted = wanted;
+            foreach (var id in LensTracker.Lenses.Keys)
+                if (!wanted.ContainsKey(id)) LensTracker.Lenses.TryRemove(id, out _);
+        }
+
+        double now = LensTracker.Now;
+        var lamps = new List<WorldLight>(wanted.Count * 2);
+        foreach (var c in frame.Snapshot.Characters)
+        {
+            if (!helmets.TryGetValue(c.Id, out var helmet)) continue;
 
             Vector3 at, way;
             if (LensTracker.Lenses.TryGetValue(c.Id, out var lens) && now - lens.When < 0.5)
                 (at, way) = (lens.At, lens.Way);
             else
             {
-                var forward = new Vector3(MathF.Sin(c.Yaw), 0, MathF.Cos(c.Yaw));
-                at = c.Position + new Vector3(0, HelmetHeight, 0) + forward * 2.5f;
-                way = Vector3.Normalize(forward - new Vector3(0, 0.25f, 0));
+                // Not posed yet: the lens of the standing frame, turned to the suit's facing.
+                var turn = Matrix4x4.CreateRotationY(c.Yaw);
+                at = c.Position + Vector3.Transform(helmet.Lens, turn);
+                way = Vector3.Normalize(Vector3.TransformNormal(new Vector3(0, -0.12f, 1), turn));
             }
 
             string key = $"{c.Id.Slot}.{c.Id.Generation}";
-            lamps.Add(new WorldLight(at + way * 0.4f, new Vector3(1f, 0.93f, 0.78f), 1.6f, 420, WorldLightType.Spot, way, 0.32f, 0.5f, 1,
+            var colour = helmet.Warm ? new Vector3(0.91f, 0.82f, 0.57f) : new Vector3(0.92f, 0.88f, 0.8f);
+            lamps.Add(new WorldLight(at + way * 0.4f, colour, 1.6f, 420, WorldLightType.Spot, way, 0.32f, 0.5f, 1,
                 WorldLightEffect.None, WorldLightRule.Night, false, 0, "fwe-headlamp", "", "fwe-headlamp/" + key));
-            lamps.Add(new WorldLight(at + way * 0.6f, new Vector3(1f, 0.9f, 0.7f), 1.2f, 4, WorldLightType.Point, way, 0, 0, 1,
+            lamps.Add(new WorldLight(at + way * 0.6f, colour, 1.2f, 4, WorldLightType.Point, way, 0, 0, 1,
                 WorldLightEffect.None, WorldLightRule.Night, false, 0, "fwe-headlamp-lens", "", "fwe-headlamp-lens/" + key));
 
             // The lens's glow (short and bright) and the beam (long, faint, fading ahead).
@@ -116,15 +133,15 @@ internal sealed class PilotingUi : IUiExtension
             var right = Vector3.Cross(way, Vector3.UnitY);
             right = right.LengthSquared() > 1e-6f ? Vector3.Normalize(right) : Vector3.UnitX;
             var up = Vector3.Cross(right, way);
-            var spot = new Vector4(7f, 6.4f, 5f, 1f); // HDR, as the laser trails: a plain 1 reads darker than a bright sky
+            var spot = new Vector4(colour * 7.5f, 1f); // HDR, as the laser trails: a plain 1 reads darker than a bright sky
             bool drawn = context.AddTracer(at, at + right * LensGlow, LensGlowWidth, spot);
             drawn &= context.AddTracer(at, at - right * LensGlow, LensGlowWidth, spot);
             drawn &= context.AddTracer(at, at + up * LensGlow, LensGlowWidth, spot);
             drawn &= context.AddTracer(at, at - up * LensGlow, LensGlowWidth, spot);
-            drawn &= context.AddTracer(at + way * 0.3f, at + way * 30f, 2.2f, new Vector4(1.6f, 1.5f, 1.2f, 0.14f));
+            drawn &= context.AddTracer(at + way * 0.3f, at + way * 30f, 2.2f, new Vector4(colour * 1.6f, 0.14f));
             if (drawn) s_glows++;
             else s_glowsRefused++;
-            s_lastLens = $"lens {at.X:0.0} {at.Y:0.0} {at.Z:0.0} (feet {c.Position.X:0.0} {c.Position.Y:0.0} {c.Position.Z:0.0}), way {way.X:0.00} {way.Y:0.00} {way.Z:0.00}"
+            s_lastLens = $"{helmet.Name} lens {at.X:0.0} {at.Y:0.0} {at.Z:0.0} (feet {c.Position.X:0.0} {c.Position.Y:0.0} {c.Position.Z:0.0}), way {way.X:0.00} {way.Y:0.00} {way.Z:0.00}"
                          + (LensTracker.Lenses.ContainsKey(c.Id) ? ", tracked" : ", fixed");
         }
 
@@ -132,7 +149,27 @@ internal sealed class PilotingUi : IUiExtension
         s_shown = lamps.Count > 0;
     }
 
-    static PilotingView? s_wantedOf;
+    /// <summary>
+    /// The power armour helmet a look wears (its lens and lamp), or null.
+    /// </summary>
+    internal static (Vector3 Lens, bool Warm, string Name)? HelmetOf(Meitou.Data.Characters.CharacterAppearance? look)
+    {
+        if (look is null) return null;
+        foreach (var part in look.Parts)
+            if (part.Record is { } r && LensTracker.Helmets.TryGetValue(r.StringId, out var helmet)) return helmet;
+        return null;
+    }
+
+    static bool Same(IReadOnlyDictionary<CharacterId, Vector3> a, Dictionary<CharacterId, Vector3> b)
+    {
+        if (a.Count != b.Count) return false;
+        foreach (var (id, lens) in b)
+            if (!a.TryGetValue(id, out var other) || other != lens) return false;
+        return true;
+    }
+
+    static int s_bare;
+
     static long s_glows, s_glowsRefused;
 
     /// <summary>
@@ -144,7 +181,8 @@ internal sealed class PilotingUi : IUiExtension
     /// <summary>
     /// The headlamps' glow for the status line: frames drawn and refused, the last lens.
     /// </summary>
-    internal static string LampStatus() => $"lamp glow {s_glows} drawn, {s_glowsRefused} refused; {s_lastLens}";
+    internal static string LampStatus() => $"lamp glow {s_glows} drawn, {s_glowsRefused} refused; {s_lastLens}"
+                                           + (s_bare > 0 ? $"; {s_bare} lit suit(s) without a power armour helmet (no lamp)" : "");
 
     static PilotingView? s_drivenOf;
     static IReadOnlySet<CharacterId> s_driven = new HashSet<CharacterId>();
@@ -162,10 +200,6 @@ internal sealed class PilotingUi : IUiExtension
         return s_driven;
     }
 
-    /// <summary>
-    /// The helmet lens over a suit's feet (world units; the T-45 stands about 2.3 m).
-    /// </summary>
-    const float HelmetHeight = 21;
 
     static bool s_shown;
 }

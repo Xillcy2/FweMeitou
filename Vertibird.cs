@@ -177,8 +177,15 @@ internal sealed class Vertibird(FweMeitouSystem owner)
     /// <summary>Speeding up and slowing down (units a second, each second); climbing and sinking (units a second).</summary>
     const float Accel = 160, Decel = 170, ClimbRate = 220;
 
-    /// <summary>How fast it turns to face where it goes (radians a second).</summary>
-    const float TurnRate = 0.9f;
+    /// <summary>How fast it turns to face where it goes (radians a second): at cruise speed, and hovering (1.2: it turns quicker when slow).</summary>
+    const float TurnRate = 0.7f, HoverTurnRate = 1.6f;
+
+    /// <summary>
+    /// Its flying tilt (1.2, tester report "it moves not like a Vertibird should": it flew level and slid sideways through its turns): nose down
+    /// with speed and when it speeds up, nose up when it brakes, banked into its turns; eased towards in this many radians a second. Not saved
+    /// (a loaded flight eases in).
+    /// </summary>
+    const float CruisePitch = -0.12f, AccelPitch = -0.1f, BrakePitch = 0.16f, MaxBank = 0.42f, BankPerTurn = 0.55f, TiltRate = 0.7f;
 
     /// <summary>How far away it comes from, and how far it flies when it leaves.</summary>
     const float SpawnDistance = 7000, DepartDistance = 7000;
@@ -334,6 +341,9 @@ internal sealed class Vertibird(FweMeitouSystem owner)
     float _hull = HullMax;
     Vector3 _vel;
     float _pitch, _roll;
+
+    /// <summary>The flying tilt (<see cref="CruisePitch"/>), not saved.</summary>
+    float _flyPitch, _flyRoll;
     byte _warned;
 
     // Not saved: the rotor's and the flare's clocks, the door gun's state, the site search's pace, what was told, the hits of this tick.
@@ -591,7 +601,9 @@ internal sealed class Vertibird(FweMeitouSystem owner)
         if (_flareTicks < 1 << 20) _flareTicks++;
         if (_hull <= 0 && _phase is not (VbPhase.Crashing or VbPhase.Wrecked)) StartCrash(world);
         else Warn(world);
+        float yawBefore = _yaw, speedBefore = _speed;
         Step(world, Dt);
+        Attitude(yawBefore, speedBefore, Dt);
         Riders(world);
         Hold(world);
         DoorGun(world);
@@ -971,12 +983,14 @@ internal sealed class Vertibird(FweMeitouSystem owner)
         float dist = d.Length();
         var way = dist > 0.01f ? d / dist : new Vector2(MathF.Sin(_yaw), MathF.Cos(_yaw));
 
-        // Facing turns towards the way at the turn rate (the aircraft may slip sideways while it turns: it hovers).
-        if (dist > 4) _yaw = TurnTowards(_yaw, MathF.Atan2(way.X, way.Y), TurnRate * dt);
+        // Facing turns towards the way, quicker when slow. Fast, it flies where its nose points and slows down to make a sharp turn; slow, it
+        // may slip sideways as a hovering aircraft does (1.2; 1.1 slid straight at its target at any speed).
+        float fast = Math.Clamp((_speed - 150) / 450, 0, 1);
+        if (dist > 4) _yaw = TurnTowards(_yaw, MathF.Atan2(way.X, way.Y), Lerp(HoverTurnRate, TurnRate, fast) * dt);
 
         float want = stopThere ? MathF.Min(CruiseSpeed, MathF.Sqrt(2 * Decel * MathF.Max(0, dist - 2))) : CruiseSpeed;
         float facingError = MathF.Abs(AngleDiff(_yaw, MathF.Atan2(way.X, way.Y)));
-        if (facingError > 1.2f) want = MathF.Min(want, 250);
+        if (facingError > 0.35f) want = MathF.Min(want, MathF.Max(200, CruiseSpeed * (1 - (facingError - 0.35f) / 1.2f)));
         _speed = want > _speed ? MathF.Min(want, _speed + Accel * dt) : MathF.Max(want, _speed - Decel * 2 * dt);
 
         // Over the landing site the height is taken from the site's ground alone (no look ahead at the hills beyond it).
@@ -990,8 +1004,13 @@ internal sealed class Vertibird(FweMeitouSystem owner)
         if (below > 60) _speed = MathF.Min(_speed, MathF.Max(150, CruiseSpeed * (1 - (below - 60) / 300)));
 
         float step = MathF.Min(_speed * dt, dist);
-        _pos.X += way.X * step;
-        _pos.Z += way.Y * step;
+        var nose = new Vector2(MathF.Sin(_yaw), MathF.Cos(_yaw));
+        var move = Vector2.Lerp(way, nose, 0.9f * fast);
+        move = move.LengthSquared() > 1e-6f ? Vector2.Normalize(move) : way;
+        // Close in, the last of the way is flown straight at the target, so it always arrives.
+        if (dist < 3 * step + 20) move = way;
+        _pos.X += move.X * step;
+        _pos.Z += move.Y * step;
         Climb(wantY, dt, floor + 30);
 
         return stopThere && dist < 6 && _speed < 40 && MathF.Abs(_pos.Y - wantY) < 12;
@@ -1556,7 +1575,7 @@ internal sealed class Vertibird(FweMeitouSystem owner)
     /// </summary>
     Matrix4x4 BodyWorld()
     {
-        var world = AircraftWorld(_pos, _yaw, _pitch, _roll);
+        var world = AircraftWorld(_pos, _yaw, _pitch + _flyPitch, _roll + _flyRoll);
         return VertibirdModel.Shared is { } model ? model.BodyOffset(_clip, ClipSeconds(_clipTicks), _from, ClipSeconds(_fromTicks), BlendNow()) * world : world;
     }
 
@@ -1834,8 +1853,8 @@ internal sealed class Vertibird(FweMeitouSystem owner)
             ClipSeconds(_rotorTicks), Options.Current.VertibirdDoorGun, flareShown ? _flare : null, ClipSeconds(_flareTicks),
             _hasDropoff ? _dropoff : null, aboard, follow)
         {
-            Pitch = _pitch,
-            Roll = _roll,
+            Pitch = _pitch + _flyPitch,
+            Roll = _roll + _flyRoll,
             Hull = _phase == VbPhase.Wrecked ? 0 : _hull / HullMax,
             Hits = _hits.Count == 0 ? [] : [.. _hits],
         };
@@ -1894,7 +1913,7 @@ internal sealed class Vertibird(FweMeitouSystem owner)
                + (v.Phase is not (VbPhase.None or VbPhase.Called or VbPhase.Wrecked)
                    ? $"; hull {v.Hull * HullMax:0}/{HullMax:0}" + (v.ShootDown ? "" : " (cannot be shot down)")
                    : "")
-               + (d is { Phase: not VbPhase.None } ? $" at ({d.Position.X:0}, {d.Position.Y:0}, {d.Position.Z:0}) facing {d.Yaw * 180 / MathF.PI:0}" : "")
+               + (d is { Phase: not VbPhase.None } ? $" at ({d.Position.X:0}, {d.Position.Y:0}, {d.Position.Z:0}) facing {d.Yaw * 180 / MathF.PI:0}, pitch {d.Pitch * 180 / MathF.PI:0.0}, bank {d.Roll * 180 / MathF.PI:0.0}" : "")
                + $"; {riders}" + (v.Walking > 0 ? $"; {v.Walking} walking to the door" : "")
                + $"; drop-off {(v.HasDropoff ? $"({v.Dropoff.X:0}, {v.Dropoff.Y:0})" : "none")}";
     }
@@ -2159,6 +2178,27 @@ internal sealed class Vertibird(FweMeitouSystem owner)
     }
 
     static float TurnTowards(float from, float to, float max) => from + Math.Clamp(AngleDiff(from, to), -max, max);
+
+    /// <summary>
+    /// The flying tilt after this tick's move (<see cref="CruisePitch"/>): from the speed, its change and the turn, eased; level on the ground,
+    /// in the landing's last part and once shot down (the fall's own tilt takes over).
+    /// </summary>
+    void Attitude(float yawBefore, float speedBefore, float dt)
+    {
+        float pitch = 0, roll = 0;
+        if (_phase is VbPhase.Inbound or VbPhase.Cruise or VbPhase.Holding or VbPhase.Departing)
+        {
+            float speedShare = Math.Clamp(_speed / CruiseSpeed, 0, 1);
+            float accel = (_speed - speedBefore) / dt;
+            pitch = CruisePitch * speedShare + (accel > 1 ? AccelPitch * Math.Clamp(accel / Accel, 0, 1) : accel < -1 ? BrakePitch * Math.Clamp(-accel / (Decel * 2), 0, 1) : 0);
+            float turn = AngleDiff(yawBefore, _yaw) / dt;
+            roll = Math.Clamp(turn * BankPerTurn * (0.3f + 0.7f * speedShare), -MaxBank, MaxBank);
+        }
+
+        _flyPitch = TurnTowards(_flyPitch, pitch, TiltRate * dt);
+        _flyRoll = TurnTowards(_flyRoll, roll, TiltRate * 1.4f * dt);
+        if (!float.IsFinite(_flyPitch) || !float.IsFinite(_flyRoll)) _flyPitch = _flyRoll = 0;
+    }
 
     static void Write(BinaryWriter w, Vector3 v)
     {

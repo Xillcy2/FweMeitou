@@ -256,13 +256,18 @@ internal sealed class Piloting(FweMeitouSystem owner)
     const string CapKey = "FweMeitou.suit", ModifierKey = "FweMeitou.pilot";
 
     /// <summary>
-    /// The skills a pilot drives a suit with; the suit keeps its own strength, toughness, athletics and the rest.
+    /// The skills a pilot drives a suit with: the 15 combat skills, and since 1.2 the 11 work skills (first aid, robotics, building and the rest:
+    /// a driven suit healed, repaired and built with its own near-nothing, tester report 2026-12-16). The suit keeps its own strength, toughness,
+    /// athletics, stealth and the rest.
     /// </summary>
     internal static readonly StatsEnumerated[] PilotSkills =
     [
         StatsEnumerated.MeleeAttack, StatsEnumerated.MeleeDefence, StatsEnumerated.Dodge, StatsEnumerated.Dexterity, StatsEnumerated.Katanas,
         StatsEnumerated.Sabres, StatsEnumerated.Hackers, StatsEnumerated.HeavyWeapons, StatsEnumerated.Blunt, StatsEnumerated.Polearms,
         StatsEnumerated.MartialArts, StatsEnumerated.Crossbows, StatsEnumerated.FriendlyFire, StatsEnumerated.Turrets, StatsEnumerated.Perception,
+        StatsEnumerated.Medic, StatsEnumerated.Robotics, StatsEnumerated.Engineering, StatsEnumerated.Science, StatsEnumerated.Labouring,
+        StatsEnumerated.SmithingWeapon, StatsEnumerated.SmithingArmour, StatsEnumerated.SmithingBow, StatsEnumerated.Farming, StatsEnumerated.Cooking,
+        StatsEnumerated.Vet,
     ];
 
     /// <summary>
@@ -536,6 +541,11 @@ internal sealed class Piloting(FweMeitouSystem owner)
     internal void Tick(World world)
     {
         if (On) Hold(world);
+        else if (PilotHider.Hidden.Count > 0)
+        {
+            _hideLast.Clear();
+            PilotHider.Hidden = new HashSet<CharacterId>();
+        }
         GiveExperience(world);
         if (world.Tick < _nextUpkeep) return;
 
@@ -585,6 +595,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
     void Hold(World world)
     {
         var table = world.Characters;
+        _hideNow.Clear();
         foreach (var s in _suits.Values)
         {
             HoldSuit(world, s, s.Climbs && (s.Phase == SuitPhase.Entering || s.Phase == SuitPhase.Exiting && !s.PilotOut));
@@ -599,7 +610,7 @@ internal sealed class Piloting(FweMeitouSystem owner)
             if (s.Climbs && s.Phase is SuitPhase.Entering or SuitPhase.Exiting)
             {
                 var (where, yaw, hidden) = Climb(world, s, pilot, at.Yaw);
-                Place(pilot, ref at, where, yaw, hidden);
+                Place(s.PilotId, pilot, ref at, where, yaw, hidden);
                 if (s.Phase == SuitPhase.Exiting && s.ClimbedOut) PutOut(world, s, where);
                 continue;
             }
@@ -611,29 +622,36 @@ internal sealed class Piloting(FweMeitouSystem owner)
             bool leaving = s.Phase == SuitPhase.Exiting && into >= ExitReleaseTicks - 1 && !aboard;
 
             // A suit aboard the Vertibird stands in its cabin, off the ground: its pilot is held at the suit's own place (not under it, which
-            // would hang it below the aircraft; held characters do not push each other apart).
+            // would hang it below the aircraft; held characters do not push each other apart). Hidden there too (1.2: it showed through the suit).
             var place = outside ? s.BehindAt : leaving ? BehindOf(suit.Position, suit.Yaw) : aboard ? suit.Position : InsideOf(suit.Position);
-            Place(pilot, ref at, place, suit.Yaw, hidden: !outside && !aboard);
+            Place(s.PilotId, pilot, ref at, place, suit.Yaw, hidden: !outside);
+        }
+
+        // The pilots drawn hidden (PilotHider), published when the set changes.
+        if (!_hideNow.SetEquals(_hideLast))
+        {
+            (_hideLast, _hideNow) = (_hideNow, _hideLast);
+            PilotHider.Hidden = new HashSet<CharacterId>(_hideLast);
         }
     }
 
     /// <summary>
-    /// Drawn upside down (the body below its feet): a pilot hidden under its suit. The renderer draws a character between its last two places but
-    /// with its newest lean (CharacterFeed, CharacterPoseBlending.Leaning), so a pilot turned upside down the tick it goes under, and still upside
-    /// down the tick it comes back up, never shows on its way (upright, its head crossed the ground between the suit's feet for a frame).
+    /// The pilots hidden this tick and the last (<see cref="PilotHider"/>).
     /// </summary>
-    static readonly Quaternion UpsideDown = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI);
+    HashSet<CharacterId> _hideNow = [], _hideLast = [];
 
     /// <summary>
-    /// Puts a held pilot at <paramref name="where"/> facing <paramref name="yaw"/>: upside down when <paramref name="hidden"/>, and also for the
-    /// one tick it comes up from there (it moves that tick), upright otherwise.
+    /// Puts a held pilot at <paramref name="where"/> facing <paramref name="yaw"/>, drawn hidden (<see cref="PilotHider"/>) when
+    /// <paramref name="hidden"/>, and also for the one tick it comes up from there (it moves that tick: the renderer draws a character between its
+    /// last two places, so shown that tick it would be seen rising from under the suit). Upright always (1.1 drew a hidden pilot upside down;
+    /// the pose modifier hides it wherever it is).
     /// </summary>
-    static void Place(CharacterCold pilot, ref CharacterHot at, Vector3 where, float yaw, bool hidden)
+    void Place(CharacterId id, CharacterCold pilot, ref CharacterHot at, Vector3 where, float yaw, bool hidden)
     {
         var hold = pilot.ModHold!;
         bool moves = Vector3.DistanceSquared(at.Position, where) > 1;
-        if (hidden) hold.Lean = UpsideDown;
-        else if (!(hold.Lean is not null && moves)) hold.Lean = null;
+        if (hidden || _hideLast.Contains(id) && moves) _hideNow.Add(id);
+        hold.Lean = null;
         at.Position = where;
         at.Yaw = yaw;
     }
@@ -954,7 +972,9 @@ internal sealed class Piloting(FweMeitouSystem owner)
             {
                 var driven = s!;
                 // Standing at ease out of a fight: the powered idle (the animation plays it only while the suit stands still and swings nothing).
-                bool atEase = standing && idleTask && !cold.InCombat && cold.Gunning is null && Options.Current.PoweredIdle;
+                // Aboard the Vertibird always (1.2): held in a moving cabin it otherwise walked and ran on the spot (tester report 2026-12-16).
+                bool aboard = owner.Vertibird.IsAboard(id);
+                bool atEase = standing && cold.Gunning is null && (aboard || idleTask && !cold.InCombat && Options.Current.PoweredIdle);
                 Clip(cold, atEase ? new ModClip(OccupiedClip, long.MaxValue) : null);
                 Bar(cold, null, 0);
                 Effect(world, id, cold, EmptyEffect, false);
@@ -1320,7 +1340,8 @@ internal sealed class Piloting(FweMeitouSystem owner)
         string text = $"melee attack {mine[StatsEnumerated.MeleeAttack]:0.#} (own {mine.Stored(StatsEnumerated.MeleeAttack):0.#}";
         if (s is { Phase: SuitPhase.Inside } && Cold(world, s.PilotId)?.Stats is { } theirs)
             text += $", pilot {theirs.Stored(StatsEnumerated.MeleeAttack):0.###}; martial arts {mine[StatsEnumerated.MartialArts]:0.#}, pilot "
-                    + $"{theirs.Stored(StatsEnumerated.MartialArts):0.###}";
+                    + $"{theirs.Stored(StatsEnumerated.MartialArts):0.###}; first aid {mine[StatsEnumerated.Medic]:0.#} (own {mine.Stored(StatsEnumerated.Medic):0.#}, "
+                    + $"pilot {theirs.Stored(StatsEnumerated.Medic):0.###})";
         text += ")";
         if (suit.Inventory is { } inventory)
         {

@@ -31,8 +31,10 @@ Power armour:
   the vault dwellers, Piper, Cait, Danse) are seen climbing; anyone else, or a suit aboard the Vertibird,
   gets in out of sight.
 - A driven suit fights with the better of its own and its pilot's skills, skill by skill (melee attack and
-  defence, dodge, dexterity, the weapon skills, perception): a good pilot makes a good suit, a poor one does
-  not make it worse. Its strength and toughness stay the suit's own. Everything the suit learns goes to the
+  defence, dodge, dexterity, the weapon skills, perception, and the work skills: first aid, robotics,
+  engineering, science, labouring, smithing, farming, cooking, field medic): a good pilot makes a good suit,
+  a poor one does not make it worse. A suit treats wounds with the first-aid kit in its own inventory, and
+  a suit is repaired like a robot (with a robotics kit), as in the original. Its strength and toughness stay the suit's own. Everything the suit learns goes to the
   pilot; the suit's own stats stay as they are.
 - Power armour is never staggered by a hit, and its blows cannot be blocked (they can be dodged).
 - The pilot is sealed in: no harm from blows, bolts, acid, fire, gas, dust or rain, and nobody fights them.
@@ -47,8 +49,12 @@ Power armour:
 - A suit with its gun out holds it as in Fallout 4, with the original's rifle clips: ready, single and
   automatic fire, reload, running with it. (Kenshi's aiming clip in the suits' skeleton is a melee swing: the
   gun stayed on the back and the suit "uppercut" when firing.)
-- The fusion core shows in the round port on the suit's back while it is in the belt slot.
-- The headlamp's lens glows and throws a faint beam; at night it lights the ground ahead.
+- The fusion core shows in the round port on the suit's back while it is in the belt slot (the original's own
+  place for it).
+- The headlamp sits in the lens of each helmet (the original's place for each of the seven helmets: T-45,
+  T-51b, T-60, X-01, X-02, Raider, Hellfire); it glows, throws a faint beam and at night lights the ground
+  ahead. A suit without a power armour helmet has no headlamp.
+- The pilot inside a suit is never seen, on an upper floor or aboard the Vertibird either.
 - The suits stay suits in the new game's character editor: they are left out of it (the editor could only
   show a suit as a person, and confirming made it one).
 
@@ -77,14 +83,18 @@ The Vertibird:
 - A Vertibird nobody is aboard cannot be attacked (enemies attack people, not the aircraft).
 - The original's own sounds: the engines, starting and winding down, the landing, the take-off, the wings and
   the cabin doors.
+- It flies nose first: it turns towards where it is going, banks into its turns and dips its nose as it speeds
+  up. Suits aboard stand powered up in place.
 - A save made in flight goes on flying after the load; one made while it falls goes on falling.
 - Left-click the Vertibird for its panel (where it is, its hull, who is aboard, the gunner, the drop-off). The
   aircraft and the drop-off are marked on the world map.
 
 Laser guns:
-- The AER9 laser rifle and the gatling laser fire red beams: a red streak follows each bolt from the muzzle to
-  where it strikes, with a flash of red light where it leaves the gun and where it hits, sparks at the hit,
-  and the one it hits glows red for a moment.
+- The AER9 laser rifle and the gatling laser fire red beams: each shot is a solid beam from the muzzle to the
+  one it is aimed at for a moment, and a red streak follows the bolt to where it strikes, with a flash of red
+  light where it leaves the gun and where it hits, sparks at the hit, and the one it hits glows red.
+- The laser guns sound as in the original (its three AER9 shots, read from its NoraLaserFX.dll; the crossbow
+  sound of the original's data is left out for them).
 
 
 SETTINGS (Esc > Settings > Mods > Wasteland Expedition Port)
@@ -148,8 +158,7 @@ GOOD TO KNOW
   - the pilot's name tag, which shows at the suit's feet;
   - the Fallout dodges and the rifle-butt strike (Meitou does not let a mod change which clip a technique
     plays);
-  - the laser guns' own shot sound (it is inside the original's plugin, not a file the port can read): they
-    keep the crossbow sound the original's data gives them.
+  - the gatling laser's spinning barrels and its own firing poses (not yet: it fires as the rifle does).
 - With Power Armor Framework (by dausthekaus) installed, the seven suits' chest pieces open its module grid
   (Inventory > MODULES on the suit): Raider 4 x 4, T-45 4 x 5, T-51b 5 x 5, T-60 5 x 6, X-01 and Hellfire 6 x 6,
   X-02 7 x 6, with power from the chest (3 to 7) and the helmet, arms and legs (1 or 2 each). The port only
